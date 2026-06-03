@@ -1,8 +1,8 @@
 """VPS → Lighter latency probe.
 
-Runs a 5-sample ICMP ping from the VPS itself to Lighter's mainnet host once
-every 5 minutes. Parses the summary line (`rtt min/avg/max/mdev = …`) and
-publishes a `VpsLatencySnapshot`.
+Runs a periodic 5-sample ICMP ping from the VPS itself to Lighter's mainnet
+host. Parses the summary line (`rtt min/avg/max/mdev = ...`) and publishes a
+`VpsLatencySnapshot`.
 
 The VPS is in AWS Tokyo (ap-northeast-1), which is why these numbers tend to
 sit around 1–2 ms — a fun "show-off" metric on the broadcast layout.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from ..config import settings
 from ..envelope import now_ms
 from ..events.bus import bus
 from ..logging import log
@@ -90,7 +91,7 @@ class VpsLatencyProbe:
             return None
 
     async def run(self) -> None:
-        log.info("vps_latency: starting")
+        log.info("vps_latency: starting", interval=settings.vps_latency_interval_seconds)
         # Small initial delay so it doesn't race the collector's SSH setup.
         await asyncio.sleep(10)
         while True:
@@ -100,5 +101,4 @@ class VpsLatencyProbe:
                     await repos.save_vps_latency(snap)
                 await bus.publish("vps_latency.update", snap)
                 log.info("vps_latency: sample", avg_ms=snap.avg_ms, method=snap.method)
-            # 5-minute cadence — this is a "show off" number, not a control signal.
-            await asyncio.sleep(300)
+            await asyncio.sleep(settings.vps_latency_interval_seconds)

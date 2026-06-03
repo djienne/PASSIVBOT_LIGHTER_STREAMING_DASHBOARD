@@ -47,8 +47,15 @@ class Settings(BaseSettings):
     # Deprecated compatibility name. Use STARTING_CAPITAL_FALLBACK for new setups.
     display_baseline: float = 1000.0
 
-    # Collector cadence
-    poll_interval_seconds: float = 3.0
+    # Collector cadence. `poll_interval_seconds` remains the active fill-cache
+    # cadence for compatibility with older .env files.
+    poll_interval_seconds: float = 30.0
+    poll_idle_interval_seconds: float = 120.0
+    poll_active_window_seconds: float = 180.0
+    health_log_poll_interval_seconds: float = 300.0
+    vps_latency_interval_seconds: float = 1800.0
+    vps_latency_enabled: bool = False
+    ssh_compress_file_reads: bool = True
 
     # Backend bind
     backend_host: str = "127.0.0.1"
@@ -77,6 +84,20 @@ class Settings(BaseSettings):
         if resolved is None:
             raise ValueError("path setting cannot be empty")
         return resolved
+
+    @field_validator(
+        "poll_interval_seconds",
+        "poll_idle_interval_seconds",
+        "poll_active_window_seconds",
+        "health_log_poll_interval_seconds",
+        "vps_latency_interval_seconds",
+        mode="after",
+    )
+    @classmethod
+    def _positive_interval(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("interval settings must be positive")
+        return value
 
     @field_validator("ssh_known_hosts_path", mode="before")
     @classmethod

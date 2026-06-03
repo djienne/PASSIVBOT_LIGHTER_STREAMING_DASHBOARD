@@ -87,11 +87,11 @@ class HealthLogTail:
         return len(pending)
 
     async def run(self) -> None:
-        log.info("log_tail: starting")
+        log.info("log_tail: starting", interval=settings.health_log_poll_interval_seconds)
         # Slower cadence — health line emits once per ~15 min.
         while True:
             try:
                 await self.poll_once()
             except Exception as exc:  # noqa: BLE001
                 log.error("log_tail: error", error=str(exc))
-            await asyncio.sleep(10)
+            await asyncio.sleep(settings.health_log_poll_interval_seconds)

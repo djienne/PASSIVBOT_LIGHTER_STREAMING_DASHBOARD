@@ -20,6 +20,7 @@ that exists only inside the remote container.
 from __future__ import annotations
 
 import asyncio
+import gzip
 from pathlib import Path
 from typing import Protocol
 
@@ -42,6 +43,7 @@ class AsyncSSHClient:
         self._conn = None  # type: ignore[assignment]
         self._lock = asyncio.Lock()
         self._backoff = 1.0
+        self._compression_fallback_logged = False
 
     async def connect(self) -> None:
         import asyncssh  # imported lazily so tests without asyncssh still work
@@ -102,7 +104,19 @@ class AsyncSSHClient:
         return await self._run(cmd)
 
     async def read_file(self, remote_path: str) -> bytes:
-        return await self._run(self._file_cmd(f"cat {shell_quote(remote_path)}"))
+        quoted_path = shell_quote(remote_path)
+        if settings.ssh_compress_file_reads:
+            try:
+                raw = await self._run(self._file_cmd(f"gzip -c {quoted_path}"))
+                return gzip.decompress(raw)
+            except Exception as exc:  # noqa: BLE001
+                if not self._compression_fallback_logged:
+                    log.warning(
+                        "ssh: compressed read failed; falling back to plain cat",
+                        error=str(exc),
+                    )
+                    self._compression_fallback_logged = True
+        return await self._run(self._file_cmd(f"cat {quoted_path}"))
 
     async def file_stat(self, remote_path: str) -> tuple[int, int]:
         out = await self._run(self._file_cmd(f"stat -c %Y:%s {shell_quote(remote_path)}"))

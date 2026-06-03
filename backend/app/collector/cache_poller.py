@@ -2,11 +2,13 @@
 
 Strategy
 --------
-1. Every ``POLL_INTERVAL_SECONDS`` (default 3s), read the remote file mtime + size.
+1. Every ``POLL_INTERVAL_SECONDS`` while active, read the remote file mtime + size.
 2. If both are unchanged, skip (cheap cache-friendly stat).
 3. If either stat value changed, read the whole file and SHA256 it.
 4. If the hash changed, parse + insert idempotently. New fills emit both
    `fill` and `timeline.append` events on the bus.
+5. After a quiet window, back off to ``POLL_IDLE_INTERVAL_SECONDS`` until the
+   remote file changes again.
 
 The pnls JSON is tiny (tens of KB) so full-file reads are fine. For very
 large files we could switch to trailing-read via `tail_bytes`, but there's
@@ -18,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 
 from ..config import settings
 from ..envelope import now_ms
@@ -39,10 +42,31 @@ class CachePoller:
         self._last_mtime_ms: int | None = None
         self._last_size: int | None = None
         self._last_sync_ts: int = 0
+        self._last_remote_change_monotonic: float = time.monotonic()
+        self._last_poll_failed: bool = False
 
     @property
     def last_sync_ts(self) -> int:
         return self._last_sync_ts
+
+    def _mark_remote_changed(self) -> None:
+        self._last_remote_change_monotonic = time.monotonic()
+
+    def _is_idle(self) -> bool:
+        return (
+            time.monotonic() - self._last_remote_change_monotonic
+            >= settings.poll_active_window_seconds
+        )
+
+    def _poll_mode(self) -> str:
+        if self._last_poll_failed:
+            return "error_backoff"
+        return "idle" if self._is_idle() else "active"
+
+    def next_sleep_interval(self) -> float:
+        if self._last_poll_failed or self._is_idle():
+            return settings.poll_idle_interval_seconds
+        return settings.poll_interval_seconds
 
     async def _backfill_seen_from_db(self) -> None:
         for f in await repos.all_fills():
@@ -54,6 +78,7 @@ class CachePoller:
         try:
             mtime_ms, size = await self.t.file_stat(remote)
         except Exception as exc:  # noqa: BLE001
+            self._last_poll_failed = True
             log.warning("cache_poller: stat failed", error=str(exc))
             return 0
 
@@ -63,18 +88,22 @@ class CachePoller:
             and size == self._last_size
             and mtime_ms == self._last_mtime_ms
         ):
+            self._last_poll_failed = False
             return 0
 
         try:
             raw = await self.t.read_file(remote)
         except Exception as exc:  # noqa: BLE001
+            self._last_poll_failed = True
             log.warning("cache_poller: read failed", error=str(exc))
             return 0
+        self._last_poll_failed = False
 
         digest = hashlib.sha256(raw).hexdigest()
         if digest == self._last_hash:
             self._last_size = size
             self._last_mtime_ms = mtime_ms
+            self._mark_remote_changed()
             return 0
 
         try:
@@ -125,6 +154,7 @@ class CachePoller:
         self._last_size = size
         self._last_mtime_ms = mtime_ms
         self._last_sync_ts = now_ms()
+        self._mark_remote_changed()
         for event_id in batch_seen:
             self._seen.add(event_id)
 
@@ -139,10 +169,23 @@ class CachePoller:
 
     async def run(self) -> None:
         await self._backfill_seen_from_db()
-        log.info("cache_poller: starting", poll_interval=settings.poll_interval_seconds)
+        log.info(
+            "cache_poller: starting",
+            active_interval=settings.poll_interval_seconds,
+            idle_interval=settings.poll_idle_interval_seconds,
+            active_window=settings.poll_active_window_seconds,
+            compressed_reads=settings.ssh_compress_file_reads,
+        )
+        last_mode: str | None = None
         while True:
             try:
                 await self.poll_once()
             except Exception as exc:  # noqa: BLE001
+                self._last_poll_failed = True
                 log.error("cache_poller: loop error", error=str(exc))
-            await asyncio.sleep(settings.poll_interval_seconds)
+            mode = self._poll_mode()
+            interval = self.next_sleep_interval()
+            if mode != last_mode:
+                log.info("cache_poller: mode changed", mode=mode, next_poll_interval=interval)
+                last_mode = mode
+            await asyncio.sleep(interval)

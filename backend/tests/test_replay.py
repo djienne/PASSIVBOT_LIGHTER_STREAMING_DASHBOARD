@@ -5,6 +5,7 @@ The second run must be a no-op (idempotency).
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -13,6 +14,7 @@ from app.collector.log_tail import HealthLogTail
 from app.collector.vps_latency import VpsLatencyProbe
 from app.collector.ssh_client import FakeSSHClient
 from app.api.routes_http import bootstrap
+from app.config import settings
 from app.models import TimelineEvent
 from app.persistence import repos
 
@@ -149,6 +151,41 @@ async def test_write_failure_does_not_mark_cache_processed(tmp_db, monkeypatch):
     assert poller._last_hash is not None
     assert await repos.current_cursor() == 1
     assert len(await repos.all_fills()) == 1
+
+
+def test_cache_poller_uses_active_then_idle_interval(monkeypatch):
+    monkeypatch.setattr(settings, "poll_interval_seconds", 30.0)
+    monkeypatch.setattr(settings, "poll_idle_interval_seconds", 120.0)
+    monkeypatch.setattr(settings, "poll_active_window_seconds", 180.0)
+
+    poller = CachePoller(MutableCacheTransport(b"[]", mtime_ms=1000))
+    assert poller.next_sleep_interval() == 30.0
+
+    poller._last_remote_change_monotonic = time.monotonic() - 181.0
+    assert poller.next_sleep_interval() == 120.0
+
+
+@pytest.mark.asyncio
+async def test_cache_poller_file_change_returns_to_active_interval(tmp_db, monkeypatch):
+    monkeypatch.setattr(settings, "poll_interval_seconds", 30.0)
+    monkeypatch.setattr(settings, "poll_idle_interval_seconds", 120.0)
+    monkeypatch.setattr(settings, "poll_active_window_seconds", 180.0)
+
+    poller = CachePoller(MutableCacheTransport(b"[]", mtime_ms=1000))
+    poller._last_remote_change_monotonic = time.monotonic() - 181.0
+    assert poller.next_sleep_interval() == 120.0
+
+    assert await poller.poll_once() == 0
+    assert poller.next_sleep_interval() == 30.0
+
+
+def test_cache_poller_error_uses_idle_interval(monkeypatch):
+    monkeypatch.setattr(settings, "poll_interval_seconds", 30.0)
+    monkeypatch.setattr(settings, "poll_idle_interval_seconds", 120.0)
+
+    poller = CachePoller(MutableCacheTransport(b"[]", mtime_ms=1000))
+    poller._last_poll_failed = True
+    assert poller.next_sleep_interval() == 120.0
 
 
 @pytest.mark.asyncio

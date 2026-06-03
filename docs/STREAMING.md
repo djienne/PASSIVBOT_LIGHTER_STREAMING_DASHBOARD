@@ -83,7 +83,7 @@ YouTube will normally save the stream as a VOD on your channel. Trim idle time i
 - **Run kiosk Chrome via `scripts/run_stream.ps1`.** Without `--app=...`, Chrome's address bar can appear in Window Capture.
 - **Start OBS before Chrome** if the kiosk window does not appear in the OBS window list. You can also refresh the Window Capture dropdown.
 - **Watch the health footer.** If browser-to-backend status flips to `closed`, OBS can keep showing a frozen dashboard.
-- **Latency updates are periodic.** The VPS latency probe samples every few minutes; the age counter should keep ticking live.
+- **Latency updates are optional.** `VPS_LATENCY_ENABLED=false` is the max-savings default. Turn it on if you want the AWS Tokyo -> Lighter RTT chip to refresh periodically.
 - **Remote bot restarts are okay.** The dashboard container keeps running while the remote Passivbot Docker container stops or restarts. It retries SSH reads and repopulates fill-derived panels when `/home/ubuntu/passivbot_lighter/caches/lighter/lighter_01_pnls.json` has data again.
 
 ## 24/7 auto-start notes

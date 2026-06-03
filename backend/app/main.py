@@ -80,12 +80,15 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
 
         poller = CachePoller(transport)
         log_tail = HealthLogTail(transport)
-        latency_probe = VpsLatencyProbe(transport)
         tasks.extend([
             asyncio.create_task(poller.run(), name="cache_poller"),
             asyncio.create_task(log_tail.run(), name="log_tail"),
-            asyncio.create_task(latency_probe.run(), name="vps_latency"),
         ])
+        if settings.vps_latency_enabled:
+            latency_probe = VpsLatencyProbe(transport)
+            tasks.append(asyncio.create_task(latency_probe.run(), name="vps_latency"))
+        else:
+            log.info("startup: VPS latency probe disabled")
     else:
         log.warning(
             "startup: VPS_HOST is not configured; SSH collectors and VPS latency are disabled",

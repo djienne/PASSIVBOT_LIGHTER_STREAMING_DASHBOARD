@@ -80,6 +80,22 @@ By default the API starts even if SSH is temporarily unreachable, and the collec
 
 If the remote Passivbot process is not running yet, the dashboard still serves normally. It will show live Lighter market data but no fill-derived bot state until the remote cache and health log files appear.
 
+### VPS traffic controls
+
+The dashboard uses max-savings SSH collector defaults so a 24/7 stream does not constantly pull from the VPS:
+
+```dotenv
+POLL_INTERVAL_SECONDS=30
+POLL_IDLE_INTERVAL_SECONDS=120
+POLL_ACTIVE_WINDOW_SECONDS=180
+HEALTH_LOG_POLL_INTERVAL_SECONDS=300
+VPS_LATENCY_INTERVAL_SECONDS=1800
+VPS_LATENCY_ENABLED=false
+SSH_COMPRESS_FILE_READS=true
+```
+
+`POLL_INTERVAL_SECONDS` is the active fill-cache cadence. After the cache file stays unchanged for `POLL_ACTIVE_WINDOW_SECONDS`, the collector backs off to `POLL_IDLE_INTERVAL_SECONDS` until the file changes again. Health log polling is intentionally slower because bot health lines are periodic, and the VPS latency chip is optional/showcase-only.
+
 Set the fixed dashboard starting capital once after the container is running. Use a trusted account snapshot or your own accounting source, then store that value manually:
 
 ```bash
