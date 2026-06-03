@@ -18,7 +18,10 @@ export default function HealthFooter() {
   const vpsAge = health?.ts != null ? (now - health.ts) / 1000 : null;
   const pollAge = health?.last_poll_ok != null ? (now - health.last_poll_ok) / 1000 : null;
 
-  const isVpsDown = pollAge != null && pollAge > 3 * 60;
+  // last_poll_ok is refreshed by the health-log tail every
+  // health_log_poll_interval_seconds (300s). Threshold must stay well above
+  // that cadence; 10 min ≈ 2 missed polls.
+  const isVpsDown = pollAge != null && pollAge > 10 * 60;
   const isBotDown = !isVpsDown && (vpsAge != null && vpsAge > 30 * 60);
   const stale = isVpsDown || isBotDown || wsStatus === "closed";
 
