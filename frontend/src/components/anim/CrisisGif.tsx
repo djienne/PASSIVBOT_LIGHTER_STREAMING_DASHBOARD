@@ -33,20 +33,20 @@ export default function CrisisGif({ id, pnl }: { id: string; pnl: number }) {
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
         transition={{ duration: 0.3, ease: "easeOut" }}
-        style={GIF_FRAME_STYLE}
+        style={{ ...GIF_FRAME_STYLE, width: 546, height: 336 }}
       >
         <img
           src={gifSrc}
           alt=""
           className="rounded-lg shadow-[0_0_32px_rgba(248,113,113,0.35)]"
-          style={GIF_IMAGE_STYLE}
+          style={{ ...GIF_IMAGE_STYLE, width: "100%", height: "100%" }}
           draggable={false}
         />
       </motion.div>
       <motion.div
         className="absolute text-bear font-display font-bold text-6xl tracking-tight drop-shadow-[0_0_16px_rgba(0,0,0,0.9)]"
-        initial={{ y: 120, opacity: 0, scale: 0.9 }}
-        animate={{ y: 160, opacity: 1, scale: 1 }}
+        initial={{ y: 140, opacity: 0, scale: 0.9 }}
+        animate={{ y: 170, opacity: 1, scale: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
       >
