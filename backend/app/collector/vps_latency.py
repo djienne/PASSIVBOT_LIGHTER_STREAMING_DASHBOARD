@@ -95,10 +95,16 @@ class VpsLatencyProbe:
         # Small initial delay so it doesn't race the collector's SSH setup.
         await asyncio.sleep(10)
         while True:
-            snap = await self.probe_once()
-            if snap is not None:
-                async with repos.transaction():
-                    await repos.save_vps_latency(snap)
-                await bus.publish("vps_latency.update", snap)
-                log.info("vps_latency: sample", avg_ms=snap.avg_ms, method=snap.method)
+            try:
+                snap = await self.probe_once()
+                if snap is not None:
+                    async with repos.transaction():
+                        await repos.save_vps_latency(snap)
+                    await bus.publish("vps_latency.update", snap)
+                    log.info("vps_latency: sample", avg_ms=snap.avg_ms, method=snap.method)
+            except Exception as exc:  # noqa: BLE001
+                # Never let a probe / DB / bus error kill the loop. This task is
+                # a non-essential "show-off" metric; a failed cycle is skipped
+                # and retried next interval rather than freezing forever.
+                log.warning("vps_latency: cycle failed", error=str(exc))
             await asyncio.sleep(settings.vps_latency_interval_seconds)
