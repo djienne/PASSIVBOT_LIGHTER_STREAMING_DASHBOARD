@@ -43,7 +43,15 @@ async def compute_snapshot() -> MetricsSnapshot:
     realized = sum(f.pnl for f in fills)
 
     pos = current_position_from_fills(fills)
-    mark = market.mark_price or (fills[-1].price if fills else 0.0)
+    # Mark price fallback chain: live WS ticker → latest persisted 1m candle
+    # close (seeded from REST before the metrics loop starts, so it survives
+    # restarts) → last fill price. The last-fill fallback alone can be hours
+    # stale and used to mint phantom equity points right after a restart.
+    mark = (
+        market.mark_price
+        or (await repos.latest_candle_close())
+        or (fills[-1].price if fills else 0.0)
+    )
     unrealized = pos.size * (mark - pos.avg_entry) if pos.size > 0 else 0.0
 
     total_pnl = realized + unrealized
@@ -186,6 +194,14 @@ async def _periodic_metrics_loop() -> None:
     """
     while True:
         try:
+            # Don't persist a sample while no price source exists at all
+            # (WS ticker not yet connected AND the REST candle bootstrap
+            # failed): the mark would fall back to the last fill price and
+            # write a mispriced equity point into the curve.
+            if market.mark_price <= 0 and await repos.latest_candle_close() is None:
+                log.info("metrics_loop: no mark price source yet, waiting")
+                await asyncio.sleep(15)
+                continue
             if not await _compute_publish_metrics(persist=True):
                 log.info("metrics_loop: no fills yet, waiting for collector")
                 await asyncio.sleep(15)

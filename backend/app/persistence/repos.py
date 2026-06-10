@@ -100,6 +100,14 @@ async def recent_candles(limit: int = 2880) -> list[Candle]:
     return [Candle(t=r[0], o=r[1], h=r[2], l=r[3], c=r[4], v=r[5]) for r in rows]
 
 
+async def latest_candle_close() -> float | None:
+    async with db.conn.execute(
+        "SELECT c FROM candles ORDER BY t DESC LIMIT 1"
+    ) as cur:
+        row = await cur.fetchone()
+    return float(row[0]) if row else None
+
+
 async def insert_fill(f: FillEvent, raw: dict[str, Any]) -> bool:
     """Returns True if inserted (new), False if already present."""
     async with db.conn.execute(
@@ -390,6 +398,12 @@ async def historical_equity_curve(baseline: float | None = None) -> list[tuple[i
         # realized PnL (i.e. fills existed but the snapshot captured state
         # before the collector ingested them).
         if s.realized_pnl == 0 and max_realized > 1.0:
+            continue
+        # Drop restart phantoms: zero unrealized while reporting open
+        # exposure is contradictory — it means the snapshot was computed
+        # before any mark price was available (WS not yet connected), so
+        # the equity point is mispriced.
+        if s.unrealized_pnl == 0 and s.exposure_pct > 0:
             continue
         filtered.append((ts, s))
 

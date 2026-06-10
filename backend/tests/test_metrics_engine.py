@@ -4,7 +4,7 @@ import pytest
 
 from app.metrics.cagr import compute_cagr
 from app.metrics.engine import compute_snapshot, market
-from app.models import FillEvent, MetricsSnapshot
+from app.models import Candle, FillEvent, MetricsSnapshot
 from app.persistence import repos
 
 
@@ -93,6 +93,63 @@ async def test_cagr_uses_total_pnl_including_unrealized(tmp_db):
     assert snap.realized_pnl == pytest.approx(40.0)
     assert snap.unrealized_pnl == pytest.approx(100.0)
     assert snap.cagr == pytest.approx(expected.cagr)
+
+
+@pytest.mark.asyncio
+async def test_mark_falls_back_to_latest_candle_close(tmp_db):
+    """With no live ticker yet (restart window), the mark price must come from
+    the latest persisted candle close, not the stale last fill price."""
+    fill = FillEvent(
+        event_id="buy-1",
+        ts=1_700_000_000_000,
+        symbol="HYPE/USDC:USDC",
+        side="buy",
+        qty=2.0,
+        price=100.0,
+        pnl=0.0,
+        position_side="long",
+    )
+    await repos.insert_fill(fill, fill.model_dump())
+    await repos.upsert_candle(Candle(t=1_700_000_060_000, o=100.0, h=100.0, l=90.0, c=90.0))
+    await repos.commit()
+
+    previous_mark = market.mark_price
+    market.mark_price = 0.0  # WS ticker not connected yet.
+    try:
+        snap = await compute_snapshot()
+    finally:
+        market.mark_price = previous_mark
+
+    # 2.0 * (90 - 100), not 2.0 * (100 - 100) == 0 from the last-fill fallback.
+    assert snap.unrealized_pnl == pytest.approx(-20.0)
+
+
+def _curve_snap(ts: int, *, realized: float, unrealized: float, exposure: float) -> MetricsSnapshot:
+    snap = _snap(ts, realized + unrealized)
+    return snap.model_copy(
+        update={
+            "realized_pnl": realized,
+            "unrealized_pnl": unrealized,
+            "exposure_pct": exposure,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_equity_curve_drops_restart_phantoms(tmp_db):
+    """Samples claiming zero unrealized while reporting open exposure were
+    computed without a mark price and must not appear in the equity curve."""
+    await repos.save_metrics(_curve_snap(1_000, realized=10.0, unrealized=-5.0, exposure=30.0))
+    await repos.save_metrics(_curve_snap(2_000, realized=10.0, unrealized=0.0, exposure=30.0))
+    await repos.save_metrics(_curve_snap(3_000, realized=10.0, unrealized=-6.0, exposure=30.0))
+    # Flat position: zero unrealized with zero exposure is legitimate.
+    await repos.save_metrics(_curve_snap(4_000, realized=10.0, unrealized=0.0, exposure=0.0))
+    await repos.commit()
+
+    curve = await repos.historical_equity_curve(baseline=0.0)
+
+    assert [ts for ts, _ in curve] == [1_000, 3_000, 4_000]
+    assert [eq for _, eq in curve] == pytest.approx([5.0, 4.0, 10.0])
 
 
 @pytest.mark.asyncio
