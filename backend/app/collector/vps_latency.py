@@ -23,14 +23,14 @@ from ..logging import log
 from ..models import VpsLatencySnapshot
 from ..persistence import repos
 
-TARGET = "mainnet.zklighter.elliot.ai"
 _PING_SUMMARY = re.compile(
     r"rtt min/avg/max/mdev = ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+) ms"
 )
 
 
 async def _probe_icmp(transport) -> VpsLatencySnapshot | None:  # type: ignore[no-untyped-def]
-    out = await transport.run_command(f"ping -c 5 -W 2 {TARGET} 2>&1 | tail -3")
+    target = settings.latency_target
+    out = await transport.run_command(f"ping -c 5 -W 2 {target} 2>&1 | tail -3")
     m = _PING_SUMMARY.search(out.decode(errors="replace"))
     if not m:
         return None
@@ -42,14 +42,16 @@ async def _probe_icmp(transport) -> VpsLatencySnapshot | None:  # type: ignore[n
         jitter_ms=float(m.group(4)),
         samples=5,
         method="icmp",
+        target=target,
     )
 
 
 async def _probe_tcp(transport) -> VpsLatencySnapshot | None:  # type: ignore[no-untyped-def]
     # 5 handshakes, take the min — approximates the network floor.
+    target = settings.latency_target
     cmd = (
         "for i in 1 2 3 4 5; do "
-        f"curl --connect-timeout 2 --max-time 4 -o /dev/null -s -w '%{{time_connect}}\\n' https://{TARGET}/; "
+        f"curl --connect-timeout 2 --max-time 4 -o /dev/null -s -w '%{{time_connect}}\\n' https://{target}/; "
         "done"
     )
     out = await transport.run_command(cmd)
@@ -73,6 +75,7 @@ async def _probe_tcp(transport) -> VpsLatencySnapshot | None:  # type: ignore[no
         jitter_ms=None,
         samples=len(samples),
         method="tcp",
+        target=target,
     )
 
 

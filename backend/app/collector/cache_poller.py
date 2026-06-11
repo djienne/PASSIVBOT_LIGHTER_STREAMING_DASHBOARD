@@ -29,7 +29,7 @@ from ..logging import log
 from ..models import FillEvent, TimelineEvent
 from ..persistence import repos
 from .dedupe import LRUSet
-from .parsers import parse_fill_record
+from .parsers import fill_matches_configured_market, parse_fill_record
 from .ssh_client import SSHTransport
 from .trade_classifier import timeline_events_from_fills
 
@@ -122,6 +122,8 @@ class CachePoller:
                 fill = parse_fill_record(rec)
             except Exception as exc:  # noqa: BLE001
                 log.warning("cache_poller: parse_fill_record failed", error=str(exc), rec=rec)
+                continue
+            if not fill_matches_configured_market(rec, fill):
                 continue
             if fill.event_id in self._seen or fill.event_id in batch_seen:
                 continue

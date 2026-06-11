@@ -7,6 +7,7 @@ export default function OrdersPanel() {
   const fundingTotal = useDash(s => s.fundingTotal);
   const metrics = useDash(s => s.metrics);
   const health = useDash(s => s.health);
+  const exchangeName = useDash(s => s.exchangeName);
 
   const totalVolume = metrics?.total_volume_usd ?? null;
   const opens = metrics?.opens_count ?? 0;
@@ -30,7 +31,7 @@ export default function OrdersPanel() {
             <Stat label="closes"   value={closes}   hint="full position closes (reduced to zero)" highlight />
           </div>
           <div className="text-xs uppercase tracking-[0.18em] text-bull font-semibold">
-            Total trading fees paid: ZERO
+            Trading fees tracked on {exchangeName}
           </div>
           <div className="text-sm font-mono text-subtle">
             Current funding fees (APR): <span className={fundingToneClass(funding?.annualized_apr_pct)}>{fmtPct(funding?.annualized_apr_pct)}</span>
@@ -43,7 +44,7 @@ export default function OrdersPanel() {
           <div className="flex flex-col items-center gap-2">
             <span>waiting for first [health] heartbeat ({fmtDuration(health?.bot_uptime_seconds)} bot uptime)</span>
             <span className="text-xs uppercase tracking-[0.18em] text-bull font-semibold">
-              Total trading fees paid: ZERO
+              Trading fees tracked on {exchangeName}
             </span>
             <span className="text-sm font-mono text-subtle">
               Current funding fees (APR): <span className={fundingToneClass(funding?.annualized_apr_pct)}>{fmtPct(funding?.annualized_apr_pct)}</span>

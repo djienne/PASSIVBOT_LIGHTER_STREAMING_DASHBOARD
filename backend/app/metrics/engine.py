@@ -13,8 +13,9 @@ from dataclasses import dataclass
 
 from ..envelope import now_ms
 from ..events.bus import bus
+from ..config import settings
 from ..logging import log
-from ..models import MetricsSnapshot
+from ..models import FillEvent, MetricsSnapshot
 from ..persistence import repos
 from .cagr import compute_cagr
 from .pnl import current_position_from_fills, reconstruct_pnl_from_fills
@@ -26,11 +27,89 @@ class _MarketRef:
     mark_price: float = 0.0
 
 
+@dataclass(frozen=True)
+class _TradeStats:
+    win_rate: float = 0.0
+    avg_win: float = 0.0
+    avg_loss: float = 0.0
+    largest_win: float = 0.0
+    largest_loss: float = 0.0
+    opens_count: int = 0
+    dca_count: int = 0
+    closed_trades_count: int = 0
+    partial_exit_count: int = 0
+
+
 market = _MarketRef()
 
 
 async def on_ticker(price: float) -> None:
     market.mark_price = price
+
+
+def _completed_cycle_stats(fills: list[FillEvent], *, win_rate_start_ts_ms: int | None = None) -> _TradeStats:
+    running_size = 0.0
+    cycle_pnl = 0.0
+    cycle_pnls: list[tuple[int, float]] = []
+    cycle_included = True
+    opens_count = 0
+    dca_count = 0
+    closed_trades_count = 0
+    partial_exit_count = 0
+
+    for f in sorted(fills, key=lambda x: (x.ts, x.event_id)):
+        if f.side == "buy":
+            if running_size <= 1e-9:
+                cycle_included = win_rate_start_ts_ms is None or f.ts >= win_rate_start_ts_ms
+                if cycle_included:
+                    opens_count += 1
+                cycle_pnl = 0.0
+            else:
+                if cycle_included:
+                    dca_count += 1
+            running_size += f.qty
+            continue
+
+        if running_size <= 1e-9:
+            orphan_included = win_rate_start_ts_ms is None or f.ts >= win_rate_start_ts_ms
+            if orphan_included:
+                closed_trades_count += 1
+            if orphan_included and f.pnl != 0:
+                cycle_pnls.append((f.ts, f.pnl))
+            cycle_pnl = 0.0
+            running_size = 0.0
+            cycle_included = True
+            continue
+
+        running_size = max(0.0, running_size - min(f.qty, running_size))
+        cycle_pnl += f.pnl
+        if running_size <= 1e-9:
+            running_size = 0.0
+            if cycle_included:
+                closed_trades_count += 1
+            if cycle_included and cycle_pnl != 0:
+                cycle_pnls.append((f.ts, cycle_pnl))
+            cycle_pnl = 0.0
+            cycle_included = True
+        else:
+            if cycle_included:
+                partial_exit_count += 1
+
+    completed_cycle_pnls = [pnl for _, pnl in cycle_pnls]
+    wins = [pnl for pnl in completed_cycle_pnls if pnl > 0]
+    losses = [pnl for pnl in completed_cycle_pnls if pnl < 0]
+    win_rate = (len(wins) / len(completed_cycle_pnls) * 100) if completed_cycle_pnls else 0.0
+    return _TradeStats(
+        win_rate=win_rate,
+        avg_win=sum(wins) / len(wins) if wins else 0.0,
+        avg_loss=sum(losses) / len(losses) if losses else 0.0,
+        largest_win=max(wins) if wins else 0.0,
+        largest_loss=min(losses) if losses else 0.0,
+        opens_count=opens_count,
+        dca_count=dca_count,
+        closed_trades_count=closed_trades_count,
+        partial_exit_count=partial_exit_count,
+    )
 
 
 async def compute_snapshot() -> MetricsSnapshot:
@@ -91,14 +170,14 @@ async def compute_snapshot() -> MetricsSnapshot:
     sharpe_curve = historical_curve if historical_curve else fill_curve
     sharpe = sharpe_from_equity(sharpe_curve, interval_seconds=300) if sharpe_curve else 0.0
 
-    closes = [f for f in fills if f.pnl != 0]
-    wins = [f.pnl for f in closes if f.pnl > 0]
-    losses = [f.pnl for f in closes if f.pnl < 0]
-    win_rate = (len(wins) / len(closes) * 100) if closes else 0.0
-    avg_win = sum(wins) / len(wins) if wins else 0.0
-    avg_loss = sum(losses) / len(losses) if losses else 0.0
-    largest_win = max(wins) if wins else 0.0
-    largest_loss = min(losses) if losses else 0.0
+    trade_stats = _completed_cycle_stats(
+        fills,
+        win_rate_start_ts_ms=(
+            settings.win_rate_start_ts_ms
+            if settings.market_exchange == "hyperliquid"
+            else None
+        ),
+    )
 
     if fills:
         period_ms = ts_now - min(f.ts for f in fills)
@@ -121,30 +200,10 @@ async def compute_snapshot() -> MetricsSnapshot:
 
     # Total notional traded across all fills (buys + sells). Sum of |qty| * price.
     total_volume_usd = sum(abs(f.qty) * f.price for f in fills)
-    # Decompose buy fills by whether they START a new position cycle (opens)
-    # or add to an existing long (DCAs). Each sell fill is a close slice.
-    opens_count = 0
-    dca_count = 0
-    closed_trades_count = 0
-    partial_exit_count = 0
-    running_size = 0.0
-    for f in sorted(fills, key=lambda x: x.ts):
-        if f.side == "buy":
-            if running_size <= 1e-9:
-                opens_count += 1
-            else:
-                dca_count += 1
-            running_size += f.qty
-        else:  # sell
-            running_size = max(0.0, running_size - min(f.qty, running_size))
-            if running_size <= 1e-9:
-                running_size = 0.0
-                closed_trades_count += 1
-            else:
-                partial_exit_count += 1
-
     snap = MetricsSnapshot(
         ts=ts_now,
+        symbol=settings.ccxt_symbol,
+        market_exchange=settings.market_exchange,
         baseline=baseline,
         realized_pnl=realized,
         unrealized_pnl=unrealized,
@@ -153,19 +212,19 @@ async def compute_snapshot() -> MetricsSnapshot:
         max_drawdown=dd.max_drawdown,
         max_drawdown_pct=dd.max_drawdown_pct,
         sharpe=sharpe,
-        win_rate=win_rate,
-        avg_win=avg_win,
-        avg_loss=avg_loss,
-        largest_win=largest_win,
-        largest_loss=largest_loss,
+        win_rate=trade_stats.win_rate,
+        avg_win=trade_stats.avg_win,
+        avg_loss=trade_stats.avg_loss,
+        largest_win=trade_stats.largest_win,
+        largest_loss=trade_stats.largest_loss,
         exposure_pct=exp,
         days_since_first_trade=period_days,
         days_since_last_trade=last_trade_days,
         total_volume_usd=total_volume_usd,
-        opens_count=opens_count,
-        dca_count=dca_count,
-        closed_trades_count=closed_trades_count,
-        partial_exit_count=partial_exit_count,
+        opens_count=trade_stats.opens_count,
+        dca_count=trade_stats.dca_count,
+        closed_trades_count=trade_stats.closed_trades_count,
+        partial_exit_count=trade_stats.partial_exit_count,
         cagr=cagr.cagr,
         cagr_label=cagr.label,
     )

@@ -14,11 +14,11 @@ function payloadString(ev: TradeLike, key: "base_asset" | "quote_asset" | "symbo
 }
 
 function symbolUnits(symbol: string | null): { base: string; quote: string } {
-  if (!symbol || !symbol.includes("/")) return { base: "HYPE", quote: "USDC" };
+  if (!symbol || !symbol.includes("/")) return { base: "SP500", quote: "USDC" };
   const [left, right] = symbol.split("/", 2);
   const quotePart = right.includes(":") ? right.split(":", 2)[1] : right;
   return {
-    base: left.trim() || "HYPE",
+    base: left.trim() || "SP500",
     quote: quotePart.split("-", 1)[0].trim() || "USDC",
   };
 }

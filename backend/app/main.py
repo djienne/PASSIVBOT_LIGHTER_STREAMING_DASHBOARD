@@ -17,15 +17,15 @@ from .api.routes_http import router as http_router
 from .api.routes_ws import router as ws_router
 from .collector.auto_discover import auto_discover_starting_capital
 from .collector.cache_poller import CachePoller
-from .collector.funding_total import estimator as funding_total_estimator
 from .collector.log_tail import HealthLogTail
 from .collector.ssh_client import SSHTransport, make_transport
+from .collector.status_poller import BotStatusPoller
 from .collector.trade_classifier import timeline_events_from_fills
 from .collector.vps_latency import VpsLatencyProbe
 from .config import settings
 from .logging import configure_logging, log
-from .market.lighter_rest import fetch_candles_1m
-from .market.lighter_ws import ws_client as market_ws
+from .market.runtime import fetch_candles_1m
+from .market.runtime import ws_client as market_ws
 from .metrics.engine import metrics_loop
 from .persistence.db import db
 from .persistence import repos
@@ -68,8 +68,13 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     tasks = [
         asyncio.create_task(market_ws.run(), name="market_ws"),
         asyncio.create_task(metrics_loop(), name="metrics_loop"),
-        asyncio.create_task(funding_total_estimator.run(), name="funding_total"),
     ]
+    if settings.market_exchange == "lighter":
+        from .collector.funding_total import estimator as funding_total_estimator
+
+        tasks.append(asyncio.create_task(funding_total_estimator.run(), name="funding_total"))
+    else:
+        log.info("startup: funding total estimator disabled", exchange=settings.market_exchange)
     transport: SSHTransport | None = None
     if settings.ssh_target_configured:
         transport = make_transport()
@@ -79,11 +84,13 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
             log.info("startup: SSH will connect from collector tasks")
 
         poller = CachePoller(transport)
-        log_tail = HealthLogTail(transport)
-        tasks.extend([
-            asyncio.create_task(poller.run(), name="cache_poller"),
-            asyncio.create_task(log_tail.run(), name="log_tail"),
-        ])
+        tasks.append(asyncio.create_task(poller.run(), name="cache_poller"))
+        if settings.market_exchange == "hyperliquid":
+            status_poller = BotStatusPoller(transport)
+            tasks.append(asyncio.create_task(status_poller.run(), name="status_poller"))
+        else:
+            log_tail = HealthLogTail(transport)
+            tasks.append(asyncio.create_task(log_tail.run(), name="log_tail"))
         if settings.vps_latency_enabled:
             latency_probe = VpsLatencyProbe(transport)
             tasks.append(asyncio.create_task(latency_probe.run(), name="vps_latency"))
@@ -113,7 +120,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Lighter HYPE Dashboard", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title=f"{settings.exchange_name} {settings.symbol} Dashboard", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

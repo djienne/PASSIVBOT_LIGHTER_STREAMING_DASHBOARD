@@ -42,3 +42,4 @@ def fixtures_dir() -> Path:
 def _use_fixtures(monkeypatch, fixtures_dir):
     monkeypatch.setattr(settings, "fixtures_dir", fixtures_dir)
     monkeypatch.setattr(settings, "use_fake_ssh", True)
+    monkeypatch.setattr(settings, "filter_fills_to_symbol", False)

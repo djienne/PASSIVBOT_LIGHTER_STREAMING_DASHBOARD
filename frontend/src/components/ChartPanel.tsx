@@ -7,6 +7,7 @@ import { useDash } from "../lib/store";
 import type { Candle, TimelineEvent } from "../lib/types";
 import { tradeMarkerLines, tradeMarkerText } from "../lib/tradeLabels";
 import { fmtPct, polarity } from "../lib/format";
+import { marketLogo } from "../lib/marketAssets";
 
 const BG = "#05070d";
 const GRID = "#111827";
@@ -146,6 +147,8 @@ export default function ChartPanel() {
   const timeline = useDash(s => s.timeline);
   const position = useDash(s => s.position);
   const serverTimeOffsetMs = useDash(s => s.serverTimeOffsetMs);
+  const symbol = useDash(s => s.symbol);
+  const displaySymbol = useDash(s => s.displaySymbol);
 
   const positionRef = useRef(position);
   positionRef.current = position;
@@ -332,15 +335,15 @@ export default function ChartPanel() {
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="/hype_icon.png"
-              alt="HYPE"
+              src={marketLogo(symbol)}
+              alt={symbol}
               className="h-5 w-5 rounded-full select-none shadow-[0_0_12px_rgba(140,242,220,0.2)]"
               draggable={false}
             />
-            <span className="pane-heading truncate">HYPE - 1m - auto zoom cycle</span>
+            <span className="pane-heading truncate">{displaySymbol} - 1m - auto zoom cycle</span>
             <span
               className={`${dailyChipClass} flex-none font-mono tabular-nums`}
-              title="HYPE price change since the first 1m candle of the current UTC day"
+              title={`${displaySymbol} price change since the first 1m candle of the current UTC day`}
             >
               <span className="text-[10px] uppercase tracking-wider opacity-80">UTC day</span>
               <span>{fmtPct(dailyChangePct)}</span>

@@ -11,9 +11,14 @@ import CurrentTimeChip from "../components/CurrentTimeChip";
 import AnimationCoordinator from "../components/anim/AnimationCoordinator";
 import DebugGifButton from "../components/DebugGifButton";
 import { useDashboardLive } from "../lib/useDashboardLive";
+import { exchangeLogo } from "../lib/marketAssets";
+import { useDash } from "../lib/store";
 
 export default function Dashboard() {
   useDashboardLive();
+  const exchangeName = useDash(s => s.exchangeName);
+  const marketExchange = useDash(s => s.marketExchange);
+  const displaySymbol = useDash(s => s.displaySymbol);
 
   return (
     <div className="min-h-full p-4 md:p-6 flex flex-col gap-4">
@@ -27,15 +32,15 @@ export default function Dashboard() {
               draggable={false}
             />
             <img
-              src="/light_logo_full.svg"
-              alt="Lighter"
-              className="h-9 w-auto select-none opacity-90"
+              src={exchangeLogo(marketExchange)}
+              alt={exchangeName}
+              className="h-9 w-[240px] object-contain object-left select-none opacity-90"
               draggable={false}
             />
           </div>
           <div className="w-px h-8 bg-border" />
           <div className="flex flex-col leading-tight">
-            <span className="text-xs uppercase tracking-[0.2em] text-subtle">on Lighter - HYPE</span>
+            <span className="text-xs uppercase tracking-[0.2em] text-subtle">on {exchangeName} - {displaySymbol}</span>
             <span className="text-xl font-display font-semibold">live dashboard</span>
           </div>
         </div>

@@ -38,11 +38,20 @@ class Settings(BaseSettings):
     ssh_known_hosts_path: Path | None = None
     require_ssh_on_start: bool = False
     remote_docker_container: str | None = None
-    remote_dir: str = "/home/ubuntu/passivbot_lighter"
+    remote_dir: str = "/home/ubuntu/passivbot_HL_SP500"
+    pnls_remote_relative_path: str = "caches/hyperliquid/hyperliquid_01_pnls.json"
+    status_remote_relative_path: str = "runs/sp500_live/status.json"
+    engine_status_remote_relative_path: str = "runs/sp500_live/engine_status.json"
 
     # Dashboard
-    symbol: str = "HYPE"
-    market_id: int = 24
+    market_exchange: str = "hyperliquid"
+    exchange_name: str = "Hyperliquid"
+    symbol: str = "SP500"
+    quote_asset: str = "USDC"
+    market_coin: str = "xyz:SP500"
+    account_label: str = "Hyperliquid account"
+    account_value: str = "HL:0x3cf556cdcff082082f683eb7fafd43c4744d8ee6"
+    market_id: int = 0
     starting_capital_fallback: float = 1000.0
     # Deprecated compatibility name. Use STARTING_CAPITAL_FALLBACK for new setups.
     display_baseline: float = 1000.0
@@ -63,9 +72,23 @@ class Settings(BaseSettings):
     frontend_dist: Path = Path("frontend/dist")
     enable_dev_routes: bool = False
 
-    # Lighter market data
+    # Hyperliquid market data
+    hyperliquid_ws_url: str = "wss://api.hyperliquid.xyz/ws"
+    hyperliquid_info_url: str = "https://api.hyperliquid.xyz/info"
+    hyperliquid_dex: str = "xyz"
+    candle_interval: str = "1m"
+    latency_target: str = "api.hyperliquid.xyz"
+
+    # Deprecated Lighter market data knobs kept so older .env files do not fail.
     lighter_ws_url: str = "wss://mainnet.zklighter.elliot.ai/stream"
     lighter_rest_url: str = "https://mainnet.zklighter.elliot.ai"
+
+    # Keep old rows in persistent SQLite from contaminating a retargeted dashboard.
+    filter_fills_to_symbol: bool = True
+    # Hyperliquid-only display metric cutoff. Completed position cycles ending
+    # before this timestamp are ignored for win/loss stats, but still count
+    # toward realized PnL and chart history.
+    win_rate_start_ts_ms: int | None = None
 
     # Persistence
     database_path: Path = Path("data/dashboard.db")
@@ -113,6 +136,19 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("market_exchange", mode="after")
+    @classmethod
+    def _normalize_market_exchange(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"lighter", "hyperliquid"}:
+            raise ValueError("MARKET_EXCHANGE must be either 'lighter' or 'hyperliquid'")
+        return normalized
+
+    @field_validator("pnls_remote_relative_path", "status_remote_relative_path", "engine_status_remote_relative_path", mode="after")
+    @classmethod
+    def _strip_relative_remote_path(cls, value: str) -> str:
+        return value.strip().strip("/")
+
     @field_validator("ssh_known_hosts_path", mode="after")
     @classmethod
     def _resolve_optional_path(cls, value: Path | None) -> Path | None:
@@ -121,11 +157,31 @@ class Settings(BaseSettings):
     # Remote paths derived
     @property
     def pnls_remote_path(self) -> str:
-        return f"{self.remote_dir}/caches/lighter/lighter_01_pnls.json"
+        return f"{self.remote_dir}/{self.pnls_remote_relative_path}"
 
     @property
     def debug_log_remote_path(self) -> str:
         return f"{self.remote_dir}/logs/passivbot_debug.log"
+
+    @property
+    def status_remote_path(self) -> str:
+        return f"{self.remote_dir}/{self.status_remote_relative_path}"
+
+    @property
+    def engine_status_remote_path(self) -> str:
+        return f"{self.remote_dir}/{self.engine_status_remote_relative_path}"
+
+    @property
+    def display_symbol(self) -> str:
+        return f"{self.symbol}/{self.quote_asset}"
+
+    @property
+    def ccxt_symbol(self) -> str:
+        return f"{self.symbol}/{self.quote_asset}:{self.quote_asset}"
+
+    @property
+    def fill_symbols(self) -> set[str]:
+        return {self.ccxt_symbol, self.display_symbol, self.symbol}
 
     @property
     def ssh_target_configured(self) -> bool:

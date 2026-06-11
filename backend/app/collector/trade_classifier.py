@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from ..config import settings
 from ..models import FillEvent, TimelineEvent
 
 TradeAction = Literal["entry", "dca", "partial_exit", "full_exit", "exit_unknown"]
@@ -11,8 +12,17 @@ TradeAction = Literal["entry", "dca", "partial_exit", "full_exit", "exit_unknown
 EPS = 1e-9
 
 
-def parse_symbol_units(symbol: str, *, default_base: str = "HYPE", default_quote: str = "USDC") -> tuple[str, str]:
-    """Return display units for a market symbol like ``HYPE/USDC:USDC``."""
+def parse_symbol_units(
+    symbol: str,
+    *,
+    default_base: str | None = None,
+    default_quote: str | None = None,
+) -> tuple[str, str]:
+    """Return display units for a market symbol like ``SP500/USDC:USDC``."""
+    if default_base is None:
+        default_base = settings.symbol
+    if default_quote is None:
+        default_quote = settings.quote_asset
     base = default_base
     quote = default_quote
 

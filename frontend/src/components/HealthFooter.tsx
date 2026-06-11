@@ -8,6 +8,9 @@ export default function HealthFooter() {
   const marketWsConnected = useDash(s => s.marketWsConnected);
   const wsStatus = useDash(s => s.wsStatus);
   const metrics = useDash(s => s.metrics);
+  const exchangeName = useDash(s => s.exchangeName);
+  const accountLabel = useDash(s => s.accountLabel);
+  const accountValue = useDash(s => s.accountValue);
 
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -29,14 +32,14 @@ export default function HealthFooter() {
     <div className="pane px-4 py-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono">
       <Status label="backend"   ok={true} />
       <Status label="browser ↔ backend" ok={wsStatus === "open"} detail={wsStatus} />
-      <Status label="lighter ws" ok={marketWsConnected === true} detail={marketWsConnected == null ? "unknown" : undefined} />
+      <Status label={`${exchangeName.toLowerCase()} ws`} ok={marketWsConnected === true} detail={marketWsConnected == null ? "unknown" : undefined} />
       <Divider />
       <Metric label="bot uptime"  value={fmtDuration(health?.bot_uptime_seconds)} />
       <Metric label="vps sync"    value={vpsAge != null ? `${vpsAge.toFixed(0)}s ago` : "—"} />
       <Metric label="errors"      value={String(health?.bot_errors ?? "—")} />
       <Metric label="reconnects"  value={String(health?.bot_ws_reconnects ?? "—")} />
       <Metric label="rate limits" value={String(health?.bot_rate_limits ?? "—")} />
-      <Metric label="Lighter sub-account" value="281474976542303" />
+      <Metric label={accountLabel} value={accountValue} />
       <div className="ml-auto text-subtle">
         {metrics && `equity $${(metrics.baseline + metrics.total_pnl).toFixed(2)}`}
       </div>
@@ -51,7 +54,7 @@ export default function HealthFooter() {
           ) : isVpsDown ? (
              `⚠ data is stale — VPS unreachable (last check ${pollAge?.toFixed(0) ?? "unknown"}s ago)`
           ) : isBotDown ? (
-             `⚠ data is stale — Bot inactive (vps up, but last health log ${vpsAge != null ? `${vpsAge.toFixed(0)}s ago` : "unknown"})`
+             `⚠ data is stale — Bot inactive (vps up, but last bot heartbeat ${vpsAge != null ? `${vpsAge.toFixed(0)}s ago` : "unknown"})`
           ) : (
              `⚠ data is stale`
           )}
@@ -76,7 +79,7 @@ function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center gap-1.5">
       <span className="text-subtle">{label}</span>
-      <span className="text-text">{value}</span>
+      <span className="text-text break-all">{value}</span>
     </div>
   );
 }

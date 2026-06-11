@@ -29,8 +29,14 @@ const ZERO_LINE = "#334155";
 const BUY_DOT = "#34d399";
 const SELL_DOT = "#f87171";
 const MTM_LINE = "#a78bfa";
+const REALIZED_FOCUS_THRESHOLD_USD = 1;
+const PRE_THRESHOLD_PAD_SECONDS = 48 * 60 * 60;
+const FALLBACK_FOCUS_WINDOW_SECONDS = 36 * 60 * 60;
+const MIN_FOCUS_WINDOW_SECONDS = 2 * 60 * 60;
+const RIGHT_PAD_SECONDS = 5 * 60;
 
 type CurvePoint = { time: Time; value: number };
+type VisibleRange = { from: Time; to: Time };
 type MarkerDetail = {
   id: string;
   ts: number;
@@ -185,6 +191,52 @@ function buildMtmCurve(points: EquityCurvePoint[], live: MetricsSnapshot | null)
   return out;
 }
 
+function timeToNumber(time: Time): number {
+  return typeof time === "number" ? time : 0;
+}
+
+function realizedFocusStart(realized: CurvePoint[]): number | null {
+  for (const point of realized) {
+    if (Math.abs(point.value) > REALIZED_FOCUS_THRESHOLD_USD) {
+      return timeToNumber(point.time) - PRE_THRESHOLD_PAD_SECONDS;
+    }
+  }
+  return null;
+}
+
+function focusedVisibleRange(realized: CurvePoint[], mtm: CurvePoint[]): VisibleRange | null {
+  const anchor = realized.length ? realized : mtm;
+  if (!anchor.length) return null;
+
+  const first = timeToNumber(anchor[0].time);
+  const latest = Math.max(
+    timeToNumber(anchor[anchor.length - 1].time),
+    mtm.length ? timeToNumber(mtm[mtm.length - 1].time) : 0,
+  );
+  if (!Number.isFinite(first) || !Number.isFinite(latest) || latest <= 0) return null;
+
+  const thresholdStart = realizedFocusStart(realized);
+  let from = thresholdStart == null
+    ? Math.max(first, latest - FALLBACK_FOCUS_WINDOW_SECONDS)
+    : Math.max(first, thresholdStart);
+
+  if (latest - from < MIN_FOCUS_WINDOW_SECONDS) {
+    from = Math.max(first, latest - MIN_FOCUS_WINDOW_SECONDS);
+  }
+
+  return { from: from as Time, to: (latest + RIGHT_PAD_SECONDS) as Time };
+}
+
+function timelineTradeMatchesSymbol(ev: TimelineEvent, symbol: string): boolean {
+  const configured = symbol.toUpperCase();
+  const payloadSymbol = ev.payload?.symbol?.toUpperCase() ?? "";
+  const baseAsset = ev.payload?.base_asset?.toUpperCase() ?? "";
+  if (!payloadSymbol && !baseAsset) return true;
+  return baseAsset === configured
+    || payloadSymbol === configured
+    || payloadSymbol.startsWith(`${configured}/`);
+}
+
 function paddedAutoscale(baseRange: { minValue: number; maxValue: number }): { minValue: number; maxValue: number } {
   const min = Math.min(baseRange.minValue, 0);
   const max = Math.max(baseRange.maxValue, 0);
@@ -272,14 +324,19 @@ export default function PnlCurvePanel() {
     }
     for (const ev of timeline) {
       if (ev.category !== "trade" || ev.pnl == null) continue;
+      if (!timelineTradeMatchesSymbol(ev, symbol)) continue;
       const existing = byId.get(ev.event_id);
       byId.set(ev.event_id, existing ? { ...existing, ...ev } : ev);
     }
     return Array.from(byId.values());
-  }, [history, timeline]);
+  }, [history, symbol, timeline]);
 
   const curves = useMemo(() => buildCurves(tradeEvents, symbol), [tradeEvents, symbol]);
   const mtmCurve = useMemo(() => buildMtmCurve(equityHistory, metrics), [equityHistory, metrics]);
+  const visibleRange = useMemo(
+    () => focusedVisibleRange(curves.dollar, mtmCurve),
+    [curves.dollar, mtmCurve],
+  );
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -300,10 +357,7 @@ export default function PnlCurvePanel() {
         borderColor: "#1e2638",
         timeVisible: true,
         secondsVisible: false,
-        // The mark-to-market series has one point per ~5-min snapshot (thousands of
-        // bars over the bot's lifetime). Lower the per-bar floor well below the 0.5
-        // default so fitContent() can compress the entire history into view instead
-        // of cropping the oldest bars.
+        // Dense mark-to-market snapshots should not force the focused range to crop.
         minBarSpacing: 0.001,
       },
       crosshair: { mode: CrosshairMode.Normal },
@@ -377,16 +431,21 @@ export default function PnlCurvePanel() {
     if (!dollarSeriesRef.current) return;
     dollarSeriesRef.current.setData(curves.dollar);
     dollarSeriesRef.current.setMarkers(curves.markers);
-    chartRef.current?.timeScale().fitContent();
   }, [curves]);
 
   useEffect(() => {
     mtmSeriesRef.current?.setData(mtmCurve);
-    // Re-fit after the dense mark-to-market series updates so the chart always shows
-    // the full period since bot start (and keeps growing as new snapshots arrive).
-    // setData on this many-point series otherwise auto-scrolls and crops the left.
-    chartRef.current?.timeScale().fitContent();
   }, [mtmCurve]);
+
+  useEffect(() => {
+    const timeScale = chartRef.current?.timeScale();
+    if (!timeScale) return;
+    if (visibleRange) {
+      timeScale.setVisibleRange(visibleRange);
+    } else {
+      timeScale.fitContent();
+    }
+  }, [visibleRange]);
 
   const totalDollar = curves.dollar.length ? curves.dollar[curves.dollar.length - 1].value : 0;
   const totalPct = baseline > 0 ? (totalDollar / baseline) * 100 : 0;

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query
 
 from ..config import settings
 from ..envelope import SCHEMA_VERSION, now_ms
-from ..market.lighter_ws import ws_client
+from ..market.runtime import ws_client
 from ..metrics.engine import compute_snapshot
 from ..metrics.pnl import current_position_from_fills, reconstruct_pnl_from_fills
 from ..persistence import repos
@@ -66,6 +66,12 @@ async def bootstrap(since: int | None = Query(default=None)) -> dict:
         "cursor": server_cursor,
         "symbol": settings.symbol,
         "market_id": settings.market_id,
+        "market_exchange": settings.market_exchange,
+        "exchange_name": settings.exchange_name,
+        "market_coin": settings.market_coin,
+        "display_symbol": settings.display_symbol,
+        "account_label": settings.account_label,
+        "account_value": settings.account_value,
         "baseline": starting_capital.value,
         "starting_capital": starting_capital.value,
         "starting_capital_source": {

@@ -37,7 +37,7 @@ function fmtCagr(n: number): string {
 
 export default function TopStrip() {
   const metrics = useDash(s => s.metrics);
-  const symbol = useDash(s => s.symbol);
+  const displaySymbol = useDash(s => s.displaySymbol);
   const position = useDash(s => s.position);
   const timeline = useDash(s => s.timeline);
 
@@ -93,7 +93,7 @@ export default function TopStrip() {
       transition={{ duration: 0.3 }}
     >
       <MetricCard
-        label={`${symbol} - PnL`}
+        label={`${displaySymbol} - PnL`}
         value={fmtUSD(metrics.realized_pnl)}
         sub={`latent ${fmtUSD(unrealizedLive)} - total ${fmtUSD(totalPnlLive)}`}
         tone={realizedTone}

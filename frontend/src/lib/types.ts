@@ -109,7 +109,7 @@ export interface MetricsSnapshot {
 }
 
 export interface StartingCapitalSource {
-  source: "manual" | "config_fallback" | "display_baseline_fallback" | "code_fallback" | "migration";
+  source: "manual" | "auto_discover" | "config_fallback" | "display_baseline_fallback" | "code_fallback" | "migration";
   updated_ts: number | null;
   note: string | null;
 }
@@ -181,6 +181,12 @@ export interface Bootstrap {
   cursor: number;
   symbol: string;
   market_id: number;
+  market_exchange: "lighter" | "hyperliquid";
+  exchange_name: string;
+  market_coin: string;
+  display_symbol: string;
+  account_label: string;
+  account_value: string;
   baseline: number;
   starting_capital?: number;
   starting_capital_source?: StartingCapitalSource | null;

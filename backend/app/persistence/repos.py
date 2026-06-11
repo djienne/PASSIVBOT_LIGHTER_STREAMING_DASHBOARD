@@ -126,8 +126,15 @@ async def insert_fill(f: FillEvent, raw: dict[str, Any]) -> bool:
 
 
 async def all_fills() -> list[FillEvent]:
+    where = ""
+    params: tuple[object, ...] = ()
+    if settings.filter_fills_to_symbol:
+        placeholders = ", ".join("?" for _ in settings.fill_symbols)
+        where = f"WHERE symbol IN ({placeholders})"
+        params = tuple(settings.fill_symbols)
     async with db.conn.execute(
-        "SELECT event_id, ts, symbol, side, qty, price, pnl, position_side, raw_id FROM fills ORDER BY ts"
+        f"SELECT event_id, ts, symbol, side, qty, price, pnl, position_side, raw_id FROM fills {where} ORDER BY ts",
+        params,
     ) as cur:
         rows = await cur.fetchall()
     return [
@@ -175,28 +182,64 @@ async def update_trade_timeline_events(events: Iterable[TimelineEvent]) -> int:
     return updated
 
 
+def _timeline_event_matches_configured_market(ev: TimelineEvent) -> bool:
+    if not settings.filter_fills_to_symbol or ev.category != "trade":
+        return True
+
+    payload = ev.payload or {}
+    symbol = str(payload.get("symbol") or "").upper()
+    base_asset = str(payload.get("base_asset") or "").upper()
+    coin = str(payload.get("coin") or payload.get("market_coin") or "").upper()
+    fill_symbols = {s.upper() for s in settings.fill_symbols}
+
+    return (
+        symbol in fill_symbols
+        or base_asset == settings.symbol.upper()
+        or coin == settings.market_coin.upper()
+    )
+
+
 async def recent_timeline(limit: int = 200) -> list[TimelineEvent]:
-    async with db.conn.execute(
+    sql = (
         "SELECT event_id, ts, category, label, side, price, qty, pnl, win_loss, payload "
-        "FROM timeline_events ORDER BY ts DESC LIMIT ?",
-        (limit,),
+        "FROM timeline_events ORDER BY ts DESC"
+    )
+    params: tuple[object, ...] = ()
+    if not settings.filter_fills_to_symbol:
+        sql += " LIMIT ?"
+        params = (limit,)
+    async with db.conn.execute(
+        sql,
+        params,
     ) as cur:
         rows = await cur.fetchall()
     out = []
     for r in rows:
         payload = json.loads(r[9]) if r[9] else {}
-        out.append(TimelineEvent(
+        ev = TimelineEvent(
             event_id=r[0], ts=r[1], category=r[2], label=r[3],
             side=r[4], price=r[5], qty=r[6], pnl=r[7], win_loss=r[8], payload=payload,
-        ))
+        )
+        if not _timeline_event_matches_configured_market(ev):
+            continue
+        out.append(ev)
+        if len(out) >= limit:
+            break
     return out
 
 
 async def timeline_since(cursor: int, limit: int = 500) -> list[tuple[int, TimelineEvent]]:
-    async with db.conn.execute(
+    sql = (
         "SELECT cursor, event_id, ts, category, label, side, price, qty, pnl, win_loss, payload "
-        "FROM timeline_events WHERE cursor > ? ORDER BY cursor ASC LIMIT ?",
-        (cursor, limit),
+        "FROM timeline_events WHERE cursor > ? ORDER BY cursor ASC"
+    )
+    params: tuple[object, ...] = (cursor,)
+    if not settings.filter_fills_to_symbol:
+        sql += " LIMIT ?"
+        params = (cursor, limit)
+    async with db.conn.execute(
+        sql,
+        params,
     ) as cur:
         rows = await cur.fetchall()
     out: list[tuple[int, TimelineEvent]] = []
@@ -206,7 +249,11 @@ async def timeline_since(cursor: int, limit: int = 500) -> list[tuple[int, Timel
             event_id=r[1], ts=r[2], category=r[3], label=r[4],
             side=r[5], price=r[6], qty=r[7], pnl=r[8], win_loss=r[9], payload=payload,
         )
+        if not _timeline_event_matches_configured_market(ev):
+            continue
         out.append((int(r[0]), ev))
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -216,8 +263,8 @@ async def timeline_delta_since(
 ) -> tuple[int, int, bool, list[tuple[int, TimelineEvent]]]:
     async with _write_lock:
         rows = await timeline_since(cursor, limit=limit)
-        delivered_cursor = rows[-1][0] if rows else cursor
         server_cursor = await _latest_timeline_cursor_unlocked()
+        delivered_cursor = rows[-1][0] if rows else max(cursor, server_cursor)
         return delivered_cursor, server_cursor, delivered_cursor < server_cursor, rows
 
 
@@ -385,6 +432,9 @@ async def historical_equity_curve(baseline: float | None = None) -> list[tuple[i
     snaps: list[tuple[int, MetricsSnapshot]] = []
     for row in rows:
         snap = MetricsSnapshot.model_validate_json(row[1])
+        if settings.filter_fills_to_symbol:
+            if snap.market_exchange != settings.market_exchange or snap.symbol not in settings.fill_symbols:
+                continue
         snaps.append((int(row[0]), snap))
 
     if not snaps:

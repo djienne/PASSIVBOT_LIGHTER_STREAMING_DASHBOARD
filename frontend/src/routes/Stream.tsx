@@ -10,10 +10,14 @@ import VpsLatencyChip from "../components/VpsLatencyChip";
 import CurrentTimeChip from "../components/CurrentTimeChip";
 import AnimationCoordinator from "../components/anim/AnimationCoordinator";
 import { useDashboardLive } from "../lib/useDashboardLive";
+import { exchangeLogo } from "../lib/marketAssets";
+import { useDash } from "../lib/store";
 
 /** Locked 1920x1080 broadcast layout for OBS capture. No cursor, no scroll, no chrome. */
 export default function Stream() {
   useDashboardLive();
+  const exchangeName = useDash(s => s.exchangeName);
+  const marketExchange = useDash(s => s.marketExchange);
 
   useEffect(() => {
     document.body.classList.add("stream-root");
@@ -47,9 +51,9 @@ export default function Stream() {
                 draggable={false}
               />
               <img
-                src="/light_logo_full.svg"
-                alt="Lighter"
-                className="h-10 w-auto select-none opacity-90"
+                src={exchangeLogo(marketExchange)}
+                alt={exchangeName}
+                className="h-10 w-[260px] object-contain object-left select-none opacity-90"
                 draggable={false}
               />
             </div>

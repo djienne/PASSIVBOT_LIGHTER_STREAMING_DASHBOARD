@@ -79,6 +79,8 @@ class StartingCapitalState(BaseModel):
 
 class MetricsSnapshot(BaseModel):
     ts: int
+    symbol: str | None = None
+    market_exchange: str | None = None
     baseline: float
     realized_pnl: float
     unrealized_pnl: float
@@ -119,7 +121,7 @@ class HealthSnapshot(BaseModel):
 class VpsLatencySnapshot(BaseModel):
     ts: int
     region: str = "AWS Tokyo (ap-northeast-1)"
-    target: str = "mainnet.zklighter.elliot.ai"
+    target: str = "api.hyperliquid.xyz"
     avg_ms: float
     min_ms: float | None = None
     max_ms: float | None = None

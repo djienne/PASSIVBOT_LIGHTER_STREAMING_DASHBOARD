@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
+from ..config import settings
 from ..models import BalanceSnapshot, FillEvent, HealthSnapshot, OrderAggregate
 from .dedupe import fill_event_id, health_event_id
 from .trade_classifier import fill_to_timeline
@@ -12,11 +13,11 @@ from .trade_classifier import fill_to_timeline
 
 def parse_fill_record(raw: dict) -> FillEvent:
     ts = int(raw["timestamp"])
-    # Lighter uses milliseconds already (timestamps like 1774015215376).
+    # Exchange caches usually use milliseconds already (timestamps like 1774015215376).
     if ts < 1e12:
         ts *= 1000
     raw_id = str(raw.get("id")) if raw.get("id") is not None else None
-    symbol = str(raw.get("symbol") or "HYPE/USDC:USDC")
+    symbol = str(raw.get("symbol") or settings.ccxt_symbol)
     side = str(raw["side"])
     qty = float(raw.get("qty") or raw.get("amount") or 0.0)
     price = float(raw["price"])
@@ -34,6 +35,15 @@ def parse_fill_record(raw: dict) -> FillEvent:
         position_side=position_side,  # type: ignore[arg-type]
         raw_id=raw_id,
     )
+
+
+def fill_matches_configured_market(raw: dict, fill: FillEvent | None = None) -> bool:
+    if not settings.filter_fills_to_symbol:
+        return True
+    symbol = str(raw.get("symbol") or (fill.symbol if fill else "") or "")
+    info = raw.get("info")
+    coin = str(info.get("coin") if isinstance(info, dict) else "")
+    return symbol in settings.fill_symbols or coin == settings.market_coin
 
 
 # Example line:

@@ -191,3 +191,201 @@ async def test_cagr_period_starts_at_first_fill(tmp_db):
 
     assert snap.days_since_first_trade == pytest.approx(expected_period_days)
     assert snap.cagr == pytest.approx(expected.cagr)
+
+
+@pytest.mark.asyncio
+async def test_win_rate_counts_completed_position_cycles(tmp_db, monkeypatch):
+    monkeypatch.setattr("app.config.settings.win_rate_start_ts_ms", None)
+
+    fills = [
+        FillEvent(
+            event_id="cycle-1-buy",
+            ts=1_700_000_000_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=3.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-1-partial-win",
+            ts=1_700_000_001_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=101.0,
+            pnl=1.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-1-partial-loss",
+            ts=1_700_000_002_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=2.0,
+            price=99.0,
+            pnl=-2.0,
+            position_side="flat",
+        ),
+        FillEvent(
+            event_id="cycle-2-buy",
+            ts=1_700_000_003_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=2.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-2-partial-win",
+            ts=1_700_000_004_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=102.0,
+            pnl=2.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-2-close-win",
+            ts=1_700_000_005_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=103.0,
+            pnl=3.0,
+            position_side="flat",
+        ),
+    ]
+    for fill in fills:
+        await repos.insert_fill(fill, fill.model_dump())
+    await repos.commit()
+
+    snap = await compute_snapshot()
+
+    assert snap.realized_pnl == pytest.approx(4.0)
+    assert snap.closed_trades_count == 2
+    assert snap.partial_exit_count == 2
+    assert snap.win_rate == pytest.approx(50.0)
+    assert snap.avg_win == pytest.approx(5.0)
+    assert snap.avg_loss == pytest.approx(-1.0)
+    assert snap.largest_win == pytest.approx(5.0)
+    assert snap.largest_loss == pytest.approx(-1.0)
+
+
+@pytest.mark.asyncio
+async def test_win_rate_cutoff_applies_only_to_hyperliquid(tmp_db, monkeypatch):
+    fills = [
+        FillEvent(
+            event_id="cycle-1-buy",
+            ts=1_700_000_000_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=1.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-1-close",
+            ts=1_700_000_001_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=99.0,
+            pnl=-1.0,
+            position_side="flat",
+        ),
+        FillEvent(
+            event_id="cycle-2-buy",
+            ts=1_700_000_002_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=1.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-2-close",
+            ts=1_700_000_003_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=105.0,
+            pnl=5.0,
+            position_side="flat",
+        ),
+        FillEvent(
+            event_id="cycle-3-buy",
+            ts=1_700_000_004_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=2.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-3-dca",
+            ts=1_700_000_005_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=1.0,
+            price=99.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-3-partial",
+            ts=1_700_000_006_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=102.0,
+            pnl=2.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="cycle-3-close",
+            ts=1_700_000_007_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=2.0,
+            price=103.0,
+            pnl=3.0,
+            position_side="flat",
+        ),
+    ]
+    for fill in fills:
+        await repos.insert_fill(fill, fill.model_dump())
+    await repos.commit()
+
+    monkeypatch.setattr("app.config.settings.win_rate_start_ts_ms", 1_700_000_002_500)
+    monkeypatch.setattr("app.config.settings.market_exchange", "hyperliquid")
+
+    hyperliquid_snap = await compute_snapshot()
+
+    assert hyperliquid_snap.realized_pnl == pytest.approx(9.0)
+    assert hyperliquid_snap.opens_count == 1
+    assert hyperliquid_snap.dca_count == 1
+    assert hyperliquid_snap.closed_trades_count == 1
+    assert hyperliquid_snap.partial_exit_count == 1
+    assert hyperliquid_snap.win_rate == pytest.approx(100.0)
+    assert hyperliquid_snap.avg_win == pytest.approx(5.0)
+    assert hyperliquid_snap.avg_loss == pytest.approx(0.0)
+
+    monkeypatch.setattr("app.config.settings.market_exchange", "lighter")
+
+    lighter_snap = await compute_snapshot()
+
+    assert lighter_snap.realized_pnl == pytest.approx(9.0)
+    assert lighter_snap.opens_count == 3
+    assert lighter_snap.dca_count == 1
+    assert lighter_snap.closed_trades_count == 3
+    assert lighter_snap.partial_exit_count == 1
+    assert lighter_snap.win_rate == pytest.approx(2 / 3 * 100)
+    assert lighter_snap.avg_win == pytest.approx(5.0)
+    assert lighter_snap.avg_loss == pytest.approx(-1.0)

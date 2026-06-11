@@ -11,6 +11,12 @@ export interface DashState {
   serverTimeOffsetMs: number;
   symbol: string;
   marketId: number;
+  marketExchange: "lighter" | "hyperliquid";
+  exchangeName: string;
+  marketCoin: string;
+  displaySymbol: string;
+  accountLabel: string;
+  accountValue: string;
   startingCapital: number;
   startingCapitalSource: StartingCapitalSource | null;
   baseline: number;
@@ -99,8 +105,14 @@ export const useDash = create<DashState>((set) => ({
   schemaVersion: 1,
   cursor: 0,
   serverTimeOffsetMs: 0,
-  symbol: "HYPE",
-  marketId: 24,
+  symbol: "SP500",
+  marketId: 0,
+  marketExchange: "hyperliquid",
+  exchangeName: "Hyperliquid",
+  marketCoin: "xyz:SP500",
+  displaySymbol: "SP500/USDC",
+  accountLabel: "Hyperliquid account",
+  accountValue: "HL:0x3cf556cdcff082082f683eb7fafd43c4744d8ee6",
   startingCapital: 1000.0,
   startingCapitalSource: null,
   baseline: 1000.0,
@@ -133,6 +145,12 @@ export const useDash = create<DashState>((set) => ({
       serverTimeOffsetMs: b.server_time - Date.now(),
       symbol: b.symbol,
       marketId: b.market_id,
+      marketExchange: b.market_exchange,
+      exchangeName: b.exchange_name,
+      marketCoin: b.market_coin,
+      displaySymbol: b.display_symbol,
+      accountLabel: b.account_label,
+      accountValue: b.account_value,
       startingCapital,
       startingCapitalSource: b.starting_capital_source ?? null,
       baseline: startingCapital,

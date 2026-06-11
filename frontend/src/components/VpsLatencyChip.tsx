@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { useDash } from "../lib/store";
 
-/** Small latency evaluation badge for the VPS-to-Lighter path. */
+/** Small latency evaluation badge for the VPS-to-exchange path. */
 export default function VpsLatencyChip() {
   const latency = useDash(s => s.vpsLatency);
+  const exchangeName = useDash(s => s.exchangeName);
   const [mountedAt] = useState(() => Date.now());
   const [now, setNow] = useState(Date.now());
 
@@ -21,13 +22,13 @@ export default function VpsLatencyChip() {
         className="pane px-3 py-2 flex items-center gap-2 text-xs"
         title={
           waiting
-            ? "No VPS-to-Lighter latency sample yet. Check VPS_HOST, VPS_USER, SSH key, and VPS reachability."
-            : "Waiting for the first VPS-to-Lighter latency sample."
+            ? `No VPS-to-${exchangeName} latency sample yet. Check VPS_HOST, VPS_USER, SSH key, and VPS reachability.`
+            : `Waiting for the first VPS-to-${exchangeName} latency sample.`
         }
       >
         <span className={`w-1.5 h-1.5 rounded-full animate-pulse ${waiting ? "bg-warn" : "bg-neutral"}`} />
         <span className={waiting ? "text-warn" : "text-subtle"}>
-          {waiting ? "VPS latency waiting for SSH: AWS Tokyo - Lighter" : "running latency evaluation: AWS Tokyo - Lighter..."}
+          {waiting ? `VPS latency waiting for SSH: AWS Tokyo - ${exchangeName}` : `running latency evaluation: AWS Tokyo - ${exchangeName}...`}
         </span>
       </div>
     );
@@ -74,7 +75,7 @@ export default function VpsLatencyChip() {
           latency evaluation
         </span>
         <span className="text-[10px] uppercase tracking-[0.16em] text-dim">
-          AWS Tokyo - Lighter RTT
+          AWS Tokyo - {exchangeName} RTT
         </span>
         <div className="flex items-baseline gap-1.5">
           <span className={`metric-value font-mono text-xl ${tone}`}>

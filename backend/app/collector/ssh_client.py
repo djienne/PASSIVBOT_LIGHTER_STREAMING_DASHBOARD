@@ -168,13 +168,13 @@ class FakeSSHClient:
     async def read_file(self, remote_path: str) -> bytes:
         # Remap VPS path -> local fixture file by basename.
         p = self._resolve(remote_path)
-        if p.name == "lighter_01_pnls.json":
+        if p.name in {"lighter_01_pnls.json", "hyperliquid_01_pnls.json"}:
             p = self.fixtures_dir / "hype_pnls.sample.json"
         return p.read_bytes()
 
     async def file_stat(self, remote_path: str) -> tuple[int, int]:
         p = self._resolve(remote_path)
-        if p.name == "lighter_01_pnls.json":
+        if p.name in {"lighter_01_pnls.json", "hyperliquid_01_pnls.json"}:
             p = self.fixtures_dir / "hype_pnls.sample.json"
         st = p.stat()
         return int(st.st_mtime * 1000), st.st_size
