@@ -66,6 +66,15 @@ class Settings(BaseSettings):
     vps_latency_enabled: bool = False
     ssh_compress_file_reads: bool = True
 
+    # Candle history continuity. The live WS ingests candles only while connected
+    # and never backfills minutes missed during a disconnect; this REST sync loop
+    # re-pulls the recent window on a cadence and upserts (idempotent) so the 1m
+    # history stays gap-free — the mark-to-market reconstruction depends on it.
+    # Hyperliquid's candleSnapshot serves only ~2-3 days of 1m, so a gap from
+    # downtime longer than candle_backfill_max_hours is unrecoverable from the API.
+    candle_backfill_interval_seconds: float = 600.0  # 10 min
+    candle_backfill_max_hours: int = 72  # API ~5000-candle / ~3-day ceiling
+
     # Backend bind
     backend_host: str = "127.0.0.1"
     backend_port: int = 8787
@@ -89,6 +98,12 @@ class Settings(BaseSettings):
     # before this timestamp are ignored for win/loss stats, but still count
     # toward realized PnL and chart history.
     win_rate_start_ts_ms: int | None = None
+    # Live-trading start cutoff. Fills AND timeline events before this ms
+    # timestamp are excluded from all display and metrics (chart, action feed,
+    # realized PnL, win rate, drawdown, position). Unlike win_rate_start_ts_ms
+    # (stats only), this discards the trades entirely. Rows stay in the DB —
+    # reversible. Leave unset to keep all history.
+    live_start_ts_ms: int | None = None
 
     # Persistence
     database_path: Path = Path("data/dashboard.db")
@@ -114,6 +129,7 @@ class Settings(BaseSettings):
         "poll_active_window_seconds",
         "health_log_poll_interval_seconds",
         "vps_latency_interval_seconds",
+        "candle_backfill_interval_seconds",
         mode="after",
     )
     @classmethod

@@ -100,12 +100,31 @@ async def recent_candles(limit: int = 2880) -> list[Candle]:
     return [Candle(t=r[0], o=r[1], h=r[2], l=r[3], c=r[4], v=r[5]) for r in rows]
 
 
+async def candles_since(start_ts_ms: int) -> list[Candle]:
+    """All candles at or after start_ts_ms, ascending. Range-bounded read for
+    the mark-to-market reconstruction (which needs the full live-trading span,
+    not just the recent_candles DESC-limit window)."""
+    async with db.conn.execute(
+        "SELECT t, o, h, l, c, v FROM candles WHERE t >= ? ORDER BY t ASC", (start_ts_ms,)
+    ) as cur:
+        rows = await cur.fetchall()
+    return [Candle(t=r[0], o=r[1], h=r[2], l=r[3], c=r[4], v=r[5]) for r in rows]
+
+
 async def latest_candle_close() -> float | None:
     async with db.conn.execute(
         "SELECT c FROM candles ORDER BY t DESC LIMIT 1"
     ) as cur:
         row = await cur.fetchone()
     return float(row[0]) if row else None
+
+
+async def latest_candle_ts() -> int | None:
+    """Newest stored candle minute (ms), or None when the table is empty.
+    Drives gap-aware candle backfill."""
+    async with db.conn.execute("SELECT MAX(t) FROM candles") as cur:
+        row = await cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else None
 
 
 async def insert_fill(f: FillEvent, raw: dict[str, Any]) -> bool:
@@ -125,13 +144,21 @@ async def insert_fill(f: FillEvent, raw: dict[str, Any]) -> bool:
     return inserted
 
 
-async def all_fills() -> list[FillEvent]:
-    where = ""
+async def all_fills(start_ts_ms: int | None = None) -> list[FillEvent]:
+    # start_ts_ms (the live-trading cutoff) is opt-in per caller: display/metrics
+    # readers pass it to discard pre-cutoff test trades, while infrastructure
+    # callers (dedupe, capital discovery, funding window, timeline reconcile)
+    # omit it and keep seeing every fill.
+    clauses: list[str] = []
     params: tuple[object, ...] = ()
     if settings.filter_fills_to_symbol:
         placeholders = ", ".join("?" for _ in settings.fill_symbols)
-        where = f"WHERE symbol IN ({placeholders})"
-        params = tuple(settings.fill_symbols)
+        clauses.append(f"symbol IN ({placeholders})")
+        params += tuple(settings.fill_symbols)
+    if start_ts_ms is not None:
+        clauses.append("ts >= ?")
+        params += (start_ts_ms,)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     async with db.conn.execute(
         f"SELECT event_id, ts, symbol, side, qty, price, pnl, position_side, raw_id FROM fills {where} ORDER BY ts",
         params,
@@ -202,12 +229,18 @@ def _timeline_event_matches_configured_market(ev: TimelineEvent) -> bool:
 async def recent_timeline(limit: int = 200) -> list[TimelineEvent]:
     sql = (
         "SELECT event_id, ts, category, label, side, price, qty, pnl, win_loss, payload "
-        "FROM timeline_events ORDER BY ts DESC"
+        "FROM timeline_events"
     )
     params: tuple[object, ...] = ()
+    # Live-trading cutoff: drop pre-cutoff test trades from the action feed and
+    # from the chart (the frontend folds these timeline trades into the curve).
+    if settings.live_start_ts_ms is not None:
+        sql += " WHERE ts >= ?"
+        params += (settings.live_start_ts_ms,)
+    sql += " ORDER BY ts DESC"
     if not settings.filter_fills_to_symbol:
         sql += " LIMIT ?"
-        params = (limit,)
+        params += (limit,)
     async with db.conn.execute(
         sql,
         params,

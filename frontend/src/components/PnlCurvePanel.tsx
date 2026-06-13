@@ -29,9 +29,11 @@ const ZERO_LINE = "#334155";
 const BUY_DOT = "#34d399";
 const SELL_DOT = "#f87171";
 const MTM_LINE = "#a78bfa";
-const REALIZED_FOCUS_THRESHOLD_USD = 1;
-const PRE_THRESHOLD_PAD_SECONDS = 48 * 60 * 60;
-const FALLBACK_FOCUS_WINDOW_SECONDS = 36 * 60 * 60;
+// Lightweight-Charts spaces points by index, not by elapsed time. To make the
+// realized curve's x-axis proportional to real time we render it on a uniform
+// time grid (one tick per minute) so scalp bursts don't stretch out and
+// market-closed gaps don't collapse to a sliver.
+const GRID_INTERVAL_SECONDS = 60;
 const MIN_FOCUS_WINDOW_SECONDS = 2 * 60 * 60;
 const RIGHT_PAD_SECONDS = 5 * 60;
 
@@ -165,14 +167,25 @@ function buildCurves(tradesInput: CurveTrade[], symbol: string): {
 // 5-minute snapshots, with a live tail point from the current metrics so the line
 // tracks the open position between snapshots. Plotted on the same zero-centered
 // axis as the realized curve, so the gap between the two lines = unrealized PnL.
-function buildMtmCurve(points: EquityCurvePoint[], live: MetricsSnapshot | null): CurvePoint[] {
-  const sorted = points.slice().sort((a, b) => a.ts - b.ts);
+function buildMtmCurve(
+  points: EquityCurvePoint[],
+  live: MetricsSnapshot | null,
+  intervalSec: number,
+): CurvePoint[] {
+  const sorted = points
+    .filter(p => Number.isFinite(p.total_pnl))
+    .sort((a, b) => a.ts - b.ts);
   const out: CurvePoint[] = [];
   let lastBucket: number | null = null;
-  // Lightweight-Charts uses second-granularity time keys; collapse same-second
-  // samples to the latest so setData doesn't throw "data must be asc ordered".
+  // Snap samples onto the same uniform grid as the realized curve so the two
+  // series share time slots (no extra index slots) and the axis stays
+  // proportional. Same-bucket samples collapse to the latest so setData doesn't
+  // throw "data must be asc ordered". MTM stays a sparse line connecting its
+  // ~5-min points — never carry-forward across its gaps (that would invent
+  // equity between snapshots and resurrect restart spikes).
+  const snap = (ts: number) => Math.floor(ts / 1000 / intervalSec) * intervalSec;
   for (const p of sorted) {
-    const bucket = Math.floor(p.ts / 1000);
+    const bucket = snap(p.ts);
     if (bucket === lastBucket) {
       out[out.length - 1] = { time: bucket as Time, value: p.total_pnl };
       continue;
@@ -180,8 +193,8 @@ function buildMtmCurve(points: EquityCurvePoint[], live: MetricsSnapshot | null)
     out.push({ time: bucket as Time, value: p.total_pnl });
     lastBucket = bucket;
   }
-  if (live) {
-    const bucket = Math.floor(live.ts / 1000);
+  if (live && Number.isFinite(live.total_pnl)) {
+    const bucket = snap(live.ts);
     if (lastBucket == null || bucket > lastBucket) {
       out.push({ time: bucket as Time, value: live.total_pnl });
     } else if (bucket === lastBucket) {
@@ -195,36 +208,62 @@ function timeToNumber(time: Time): number {
   return typeof time === "number" ? time : 0;
 }
 
-function realizedFocusStart(realized: CurvePoint[]): number | null {
-  for (const point of realized) {
-    if (Math.abs(point.value) > REALIZED_FOCUS_THRESHOLD_USD) {
-      return timeToNumber(point.time) - PRE_THRESHOLD_PAD_SECONDS;
+// Resample the realized curve onto a uniform time grid so Lightweight-Charts'
+// index spacing approximates real elapsed time. We carry the cumulative value
+// forward (step) at every grid tick from the first trade to the right edge, then
+// merge the exact trade-second points back in so each one wins on collision and
+// every marker stays perfectly aligned (markers whose time isn't a real data
+// point are silently dropped). The trailing pad point makes RIGHT_PAD effective:
+// setVisibleRange can't extrapolate beyond existing data, so the right pad is
+// only honored when a real point exists there.
+function buildRealizedGrid(dollar: CurvePoint[], latest: number, intervalSec: number): CurvePoint[] {
+  if (!dollar.length) return [];
+  const first = timeToNumber(dollar[0].time);
+  const end = Math.max(latest, timeToNumber(dollar[dollar.length - 1].time));
+  const byTime = new Map<number, number>();
+
+  // Grid ticks aligned to interval boundaries, starting at/after the first
+  // trade (never before it — there is no defined cumulative pre-trade).
+  let idx = 0;
+  let carried = dollar[0].value;
+  const startTick = Math.ceil(first / intervalSec) * intervalSec;
+  for (let t = startTick; t <= end; t += intervalSec) {
+    while (idx < dollar.length && timeToNumber(dollar[idx].time) <= t) {
+      carried = dollar[idx].value;
+      idx += 1;
     }
+    if (Number.isFinite(carried)) byTime.set(t, carried);
   }
-  return null;
+
+  // Exact trade-second points win on collision (the marker sits on this value).
+  for (const point of dollar) {
+    if (Number.isFinite(point.value)) byTime.set(timeToNumber(point.time), point.value);
+  }
+
+  // Trailing carry point so the visible-range right pad actually renders.
+  if (Number.isFinite(carried)) byTime.set(end + RIGHT_PAD_SECONDS, carried);
+
+  return Array.from(byTime.keys())
+    .sort((a, b) => a - b)
+    .map(t => ({ time: t as Time, value: byTime.get(t)! }));
 }
 
 function focusedVisibleRange(realized: CurvePoint[], mtm: CurvePoint[]): VisibleRange | null {
   const anchor = realized.length ? realized : mtm;
   if (!anchor.length) return null;
 
+  // realized is the grid curve: its first key is the first trade, its last key
+  // is the trailing pad point (= right edge + RIGHT_PAD), so no extra pad here.
   const first = timeToNumber(anchor[0].time);
   const latest = Math.max(
     timeToNumber(anchor[anchor.length - 1].time),
     mtm.length ? timeToNumber(mtm[mtm.length - 1].time) : 0,
   );
   if (!Number.isFinite(first) || !Number.isFinite(latest) || latest <= 0) return null;
+  // Degenerate span (single point / sub-grid): let fitContent handle it.
+  if (latest - first < MIN_FOCUS_WINDOW_SECONDS) return null;
 
-  const thresholdStart = realizedFocusStart(realized);
-  let from = thresholdStart == null
-    ? Math.max(first, latest - FALLBACK_FOCUS_WINDOW_SECONDS)
-    : Math.max(first, thresholdStart);
-
-  if (latest - from < MIN_FOCUS_WINDOW_SECONDS) {
-    from = Math.max(first, latest - MIN_FOCUS_WINDOW_SECONDS);
-  }
-
-  return { from: from as Time, to: (latest + RIGHT_PAD_SECONDS) as Time };
+  return { from: first as Time, to: latest as Time };
 }
 
 function timelineTradeMatchesSymbol(ev: TimelineEvent, symbol: string): boolean {
@@ -332,10 +371,27 @@ export default function PnlCurvePanel() {
   }, [history, symbol, timeline]);
 
   const curves = useMemo(() => buildCurves(tradeEvents, symbol), [tradeEvents, symbol]);
-  const mtmCurve = useMemo(() => buildMtmCurve(equityHistory, metrics), [equityHistory, metrics]);
+  const mtmCurve = useMemo(
+    () => buildMtmCurve(equityHistory, metrics, GRID_INTERVAL_SECONDS),
+    [equityHistory, metrics],
+  );
+  // Shared right edge across both series, quantized to the grid so the heavy
+  // realized-grid memo rebuilds at most once per minute (not on every metrics
+  // tick) while still tracking the live mark-to-market tail.
+  const latestSec = useMemo(() => {
+    const lastTrade = curves.dollar.length
+      ? timeToNumber(curves.dollar[curves.dollar.length - 1].time)
+      : 0;
+    const lastMtm = mtmCurve.length ? timeToNumber(mtmCurve[mtmCurve.length - 1].time) : 0;
+    return Math.floor(Math.max(lastTrade, lastMtm) / GRID_INTERVAL_SECONDS) * GRID_INTERVAL_SECONDS;
+  }, [curves.dollar, mtmCurve]);
+  const realizedGrid = useMemo(
+    () => buildRealizedGrid(curves.dollar, latestSec, GRID_INTERVAL_SECONDS),
+    [curves.dollar, latestSec],
+  );
   const visibleRange = useMemo(
-    () => focusedVisibleRange(curves.dollar, mtmCurve),
-    [curves.dollar, mtmCurve],
+    () => focusedVisibleRange(realizedGrid, mtmCurve),
+    [realizedGrid, mtmCurve],
   );
 
   useEffect(() => {
@@ -429,9 +485,9 @@ export default function PnlCurvePanel() {
 
   useEffect(() => {
     if (!dollarSeriesRef.current) return;
-    dollarSeriesRef.current.setData(curves.dollar);
+    dollarSeriesRef.current.setData(realizedGrid);
     dollarSeriesRef.current.setMarkers(curves.markers);
-  }, [curves]);
+  }, [realizedGrid, curves.markers]);
 
   useEffect(() => {
     mtmSeriesRef.current?.setData(mtmCurve);

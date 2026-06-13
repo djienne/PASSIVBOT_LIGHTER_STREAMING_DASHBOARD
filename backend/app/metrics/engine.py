@@ -113,7 +113,7 @@ def _completed_cycle_stats(fills: list[FillEvent], *, win_rate_start_ts_ms: int 
 
 
 async def compute_snapshot() -> MetricsSnapshot:
-    fills = await repos.all_fills()
+    fills = await repos.all_fills(settings.live_start_ts_ms)
     # Prefer recorded pnl; fall back to reconstruction when all zeros (Lighter quirk).
     if fills and all(f.pnl == 0 for f in fills):
         fills = reconstruct_pnl_from_fills(fills)
@@ -232,7 +232,9 @@ async def compute_snapshot() -> MetricsSnapshot:
 
 
 async def _compute_publish_metrics(*, persist: bool) -> bool:
-    fills = await repos.all_fills()
+    # Mirror compute_snapshot's cutoff so the "any fills yet?" guard reflects
+    # real (post-cutoff) trades, not leftover test fills.
+    fills = await repos.all_fills(settings.live_start_ts_ms)
     if not fills:
         return False
     snap = await compute_snapshot()

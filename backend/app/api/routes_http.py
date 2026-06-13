@@ -8,7 +8,11 @@ from ..config import settings
 from ..envelope import SCHEMA_VERSION, now_ms
 from ..market.runtime import ws_client
 from ..metrics.engine import compute_snapshot
-from ..metrics.pnl import current_position_from_fills, reconstruct_pnl_from_fills
+from ..metrics.pnl import (
+    current_position_from_fills,
+    reconstruct_mtm_curve,
+    reconstruct_pnl_from_fills,
+)
 from ..persistence import repos
 
 router = APIRouter()
@@ -39,7 +43,7 @@ async def bootstrap(since: int | None = Query(default=None)) -> dict:
 
     async with repos.consistent_read():
         candles = [c.model_dump() for c in await repos.recent_candles(2880)]
-        fills = await repos.all_fills()
+        fills = await repos.all_fills(settings.live_start_ts_ms)
         pos_state = current_position_from_fills(fills)
         # Always recompute metrics on bootstrap so the UI sees a fresh value.
         metrics = await compute_snapshot()
@@ -110,7 +114,7 @@ async def health() -> dict:
 async def pnl_curve() -> dict:
     """All fill-derived trade points for the cumulative PnL chart."""
     starting_capital = await repos.resolve_starting_capital()
-    fills = await repos.all_fills()
+    fills = await repos.all_fills(settings.live_start_ts_ms)
     if fills and all(f.pnl == 0 for f in fills):
         fills = reconstruct_pnl_from_fills(fills)
 
@@ -139,17 +143,24 @@ async def pnl_curve() -> dict:
 
 @router.get("/api/equity-curve")
 async def equity_curve() -> dict:
-    """5-minute mark-to-market samples (baseline + total_pnl, i.e. realized +
-    unrealized) reconstructed from persisted metrics snapshots. Dashboard-only."""
+    """Mark-to-market total PnL curve (realized + unrealized) reconstructed from
+    fills + 1m candles. Covers the full live-trading period and re-bases on the
+    live-start cutoff, so it is independent of persisted metrics snapshots (which
+    only exist from the SP500 retarget onward). Dashboard-only."""
     starting_capital = await repos.resolve_starting_capital()
-    curve = await repos.historical_equity_curve(starting_capital.value)
+    baseline = starting_capital.value
+    fills = await repos.all_fills(settings.live_start_ts_ms)
+    if fills and all(f.pnl == 0 for f in fills):
+        fills = reconstruct_pnl_from_fills(fills)
+    candles = await repos.candles_since(fills[0].ts) if fills else []
+    curve = reconstruct_mtm_curve(fills, candles)
     points = [
-        {"ts": ts, "equity": eq, "total_pnl": eq - starting_capital.value}
-        for ts, eq in curve
+        {"ts": ts, "equity": baseline + total_pnl, "total_pnl": total_pnl}
+        for ts, total_pnl in curve
     ]
     return {
         "schema_version": SCHEMA_VERSION,
         "server_time": now_ms(),
-        "baseline": starting_capital.value,
+        "baseline": baseline,
         "points": points,
     }

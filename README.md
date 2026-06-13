@@ -16,7 +16,7 @@ The repo contains a FastAPI backend, a React frontend, and an OBS-friendly `/str
 ## Current dashboard features
 
 - Top strip with realized, latent, and total PnL, return vs baseline, Sharpe, max drawdown, trading uptime, win rate, and CAGR.
-- Realized PnL panel with a single USDC curve, percent return summary, and entry/close markers.
+- Realized PnL panel with a realized USDC curve plus a mark-to-market (realized + unrealized) overlay reconstructed from fills and 1m candles, percent return summary, and entry/close markers.
 - Live `HYPE` 1m chart with auto-zoom cycling, fill markers, avg-entry line, and live candle updates.
 - Position panel with size, notional, avg entry, mark, unrealized PnL, and exposure.
 - Orders panel with aggregate opens / DCAs / closes, total trading volume, current funding APR, and total funding since start.

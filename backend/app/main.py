@@ -24,7 +24,7 @@ from .collector.trade_classifier import timeline_events_from_fills
 from .collector.vps_latency import VpsLatencyProbe
 from .config import settings
 from .logging import configure_logging, log
-from .market.runtime import fetch_candles_1m
+from .market.candle_sync import backfill_candles_to_now, candle_sync_loop
 from .market.runtime import ws_client as market_ws
 from .metrics.engine import metrics_loop
 from .persistence.db import db
@@ -32,16 +32,15 @@ from .persistence import repos
 
 
 async def _bootstrap_candles() -> None:
-    """On cold start, fetch last 48h from REST and seed the candle table."""
+    """On start, backfill candles since the last stored one (gap-aware, capped at
+    the API window) so downtime gaps heal automatically instead of only pulling a
+    fixed recent slice."""
     try:
-        candles = await fetch_candles_1m(hours=48)
+        count = await backfill_candles_to_now()
     except Exception as exc:  # noqa: BLE001
         log.warning("startup: REST candle bootstrap failed", error=str(exc))
         return
-    async with repos.transaction():
-        for c in candles:
-            await repos.upsert_candle(c)
-    log.info("startup: candles seeded", count=len(candles))
+    log.info("startup: candles seeded", count=count)
 
 
 async def _reconcile_trade_timeline() -> None:
@@ -68,6 +67,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     tasks = [
         asyncio.create_task(market_ws.run(), name="market_ws"),
         asyncio.create_task(metrics_loop(), name="metrics_loop"),
+        asyncio.create_task(candle_sync_loop(), name="candle_sync"),
     ]
     if settings.market_exchange == "lighter":
         from .collector.funding_total import estimator as funding_total_estimator
