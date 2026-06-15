@@ -98,6 +98,12 @@ class Settings(BaseSettings):
     # before this timestamp are ignored for win/loss stats, but still count
     # toward realized PnL and chart history.
     win_rate_start_ts_ms: int | None = None
+    # Trading-fee estimate. Hyperliquid charges per-fill commissions that the
+    # bot's pnls cache does not record, so we estimate them from fill notional.
+    # Passivbot rests limit orders (all-maker); calibrated against a real fill
+    # extract the effective rate is a flat 0.0030% on every fill. Lighter charges
+    # no trading fees, so this is ignored in Lighter mode.
+    trading_fee_rate: float = 0.00003  # 0.0030% flat
     # Live-trading start cutoff. Fills AND timeline events before this ms
     # timestamp are excluded from all display and metrics (chart, action feed,
     # realized PnL, win rate, drawdown, position). Unlike win_rate_start_ts_ms
@@ -202,6 +208,23 @@ class Settings(BaseSettings):
     @property
     def ssh_target_configured(self) -> bool:
         return bool(self.vps_host and self.vps_host != "your-vps-host")
+
+    @property
+    def hyperliquid_account_address(self) -> str:
+        """Bot's on-chain account address for public Hyperliquid `userFunding`
+        queries. Derived from `account_value` (e.g. "HL:0x3cf…") by taking the
+        0x… segment."""
+        raw = self.account_value.strip()
+        idx = raw.lower().find("0x")
+        return raw[idx:] if idx >= 0 else raw
+
+    @property
+    def funding_archive_path(self) -> Path:
+        """Local archive of realized Hyperliquid funding events. Lives next to
+        the SQLite DB so it shares the persisted /data volume in Docker and
+        survives restarts — Hyperliquid only serves a limited recent funding
+        window, so we accumulate events here over time."""
+        return self.database_path.parent / "hyperliquid_funding.json"
 
 
 settings = Settings()

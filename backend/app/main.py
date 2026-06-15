@@ -73,8 +73,12 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         from .collector.funding_total import estimator as funding_total_estimator
 
         tasks.append(asyncio.create_task(funding_total_estimator.run(), name="funding_total"))
+    elif settings.market_exchange == "hyperliquid":
+        from .collector.funding_hyperliquid import estimator as hl_funding
+
+        tasks.append(asyncio.create_task(hl_funding.run(), name="funding_hyperliquid"))
     else:
-        log.info("startup: funding total estimator disabled", exchange=settings.market_exchange)
+        log.info("startup: funding estimator disabled", exchange=settings.market_exchange)
     transport: SSHTransport | None = None
     if settings.ssh_target_configured:
         transport = make_transport()

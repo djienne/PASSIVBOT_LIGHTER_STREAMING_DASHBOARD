@@ -389,3 +389,48 @@ async def test_win_rate_cutoff_applies_only_to_hyperliquid(tmp_db, monkeypatch):
     assert lighter_snap.win_rate == pytest.approx(2 / 3 * 100)
     assert lighter_snap.avg_win == pytest.approx(5.0)
     assert lighter_snap.avg_loss == pytest.approx(-1.0)
+
+
+@pytest.mark.asyncio
+async def test_trading_fees_estimated_on_hyperliquid_only(tmp_db, monkeypatch):
+    fills = [
+        FillEvent(
+            event_id="buy-1",
+            ts=1_700_000_000_000,
+            symbol="HYPE/USDC:USDC",
+            side="buy",
+            qty=1.0,
+            price=100.0,
+            pnl=0.0,
+            position_side="long",
+        ),
+        FillEvent(
+            event_id="sell-1",
+            ts=1_700_000_001_000,
+            symbol="HYPE/USDC:USDC",
+            side="sell",
+            qty=1.0,
+            price=105.0,
+            pnl=5.0,
+            position_side="flat",
+        ),
+    ]
+    for fill in fills:
+        await repos.insert_fill(fill, fill.model_dump())
+    await repos.commit()
+
+    # |1.0*100| + |1.0*105| = 205 notional across both fills.
+    expected_volume = 205.0
+    monkeypatch.setattr("app.config.settings.live_start_ts_ms", None)
+    monkeypatch.setattr("app.config.settings.trading_fee_rate", 0.00003)
+
+    monkeypatch.setattr("app.config.settings.market_exchange", "hyperliquid")
+    hl_snap = await compute_snapshot()
+    assert hl_snap.total_volume_usd == pytest.approx(expected_volume)
+    assert hl_snap.total_trading_fees_usd == pytest.approx(expected_volume * 0.00003)
+
+    # Lighter charges no trading fees — estimate must be exactly zero.
+    monkeypatch.setattr("app.config.settings.market_exchange", "lighter")
+    lighter_snap = await compute_snapshot()
+    assert lighter_snap.total_volume_usd == pytest.approx(expected_volume)
+    assert lighter_snap.total_trading_fees_usd == 0.0

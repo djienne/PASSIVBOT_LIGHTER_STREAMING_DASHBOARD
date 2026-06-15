@@ -8,8 +8,11 @@ export default function OrdersPanel() {
   const metrics = useDash(s => s.metrics);
   const health = useDash(s => s.health);
   const exchangeName = useDash(s => s.exchangeName);
+  const marketExchange = useDash(s => s.marketExchange);
 
   const totalVolume = metrics?.total_volume_usd ?? null;
+  const tradingFees = metrics?.total_trading_fees_usd ?? 0;
+  const isHyperliquid = marketExchange === "hyperliquid";
   const opens = metrics?.opens_count ?? 0;
   const dcas = metrics?.dca_count ?? 0;
   const partials = metrics?.partial_exit_count ?? 0;
@@ -30,9 +33,7 @@ export default function OrdersPanel() {
             <Stat label="partial exits" value={partials} hint="sell fills that reduced the position but didn't close it" />
             <Stat label="closes"   value={closes}   hint="full position closes (reduced to zero)" highlight />
           </div>
-          <div className="text-xs uppercase tracking-[0.18em] text-bull font-semibold">
-            Trading fees tracked on {exchangeName}
-          </div>
+          <TradingFeesLine isHyperliquid={isHyperliquid} feesUsd={tradingFees} exchangeName={exchangeName} />
           <div className="text-sm font-mono text-subtle">
             Current funding fees (APR): <span className={fundingToneClass(funding?.annualized_apr_pct)}>{fmtPct(funding?.annualized_apr_pct)}</span>
           </div>
@@ -43,9 +44,7 @@ export default function OrdersPanel() {
         <div className="flex-1 grid place-items-center text-subtle text-sm">
           <div className="flex flex-col items-center gap-2">
             <span>waiting for first [health] heartbeat ({fmtDuration(health?.bot_uptime_seconds)} bot uptime)</span>
-            <span className="text-xs uppercase tracking-[0.18em] text-bull font-semibold">
-              Trading fees tracked on {exchangeName}
-            </span>
+            <TradingFeesLine isHyperliquid={isHyperliquid} feesUsd={tradingFees} exchangeName={exchangeName} />
             <span className="text-sm font-mono text-subtle">
               Current funding fees (APR): <span className={fundingToneClass(funding?.annualized_apr_pct)}>{fmtPct(funding?.annualized_apr_pct)}</span>
             </span>
@@ -74,6 +73,28 @@ function TotalVolumeLine({ volumeUsd }: { volumeUsd: number | null }) {
   );
 }
 
+function TradingFeesLine({ isHyperliquid, feesUsd, exchangeName }: { isHyperliquid: boolean; feesUsd: number; exchangeName: string }) {
+  // Lighter charges no trading fees, so we keep the original placeholder there.
+  if (!isHyperliquid) {
+    return (
+      <div className="text-xs uppercase tracking-[0.18em] text-bull font-semibold">
+        Trading fees tracked on {exchangeName}
+      </div>
+    );
+  }
+  // Fees are a cost to us — show as a negative (bear-toned) value, matching the
+  // funding "paid" convention. Estimated at the flat 0.0030% Hyperliquid rate.
+  return (
+    <div
+      className="text-sm font-mono text-subtle"
+      title="Estimated cumulative trading fees: total fill notional × 0.0030% (flat Hyperliquid maker rate). Approximate."
+    >
+      Total trading fees since start: <span className="text-bear">{fmtUSD(-feesUsd, 2)}</span>
+      <span className="text-dim ml-1">(est.)</span>
+    </div>
+  );
+}
+
 function TotalFundingLine({ total }: { total: import("../lib/types").FundingTotal | null }) {
   if (!total) {
     return (
@@ -92,10 +113,14 @@ function TotalFundingLine({ total }: { total: import("../lib/types").FundingTota
     ourPnl < 0 ? "text-bear" :
     "text-text";
   const label = paid > 0 ? "paid" : paid < 0 ? "earned" : "net";
+  const title =
+    total.method === "user_funding"
+      ? `${total.samples_count} funding events over ${total.hours_covered}h since first fill · exact realized payments (Hyperliquid userFunding)`
+      : `${total.samples_count} hourly samples over ${total.hours_covered}h since first fill · public REST reconstruction (approximate)`;
   return (
     <div
       className="text-sm font-mono text-subtle"
-      title={`${total.samples_count} hourly samples over ${total.hours_covered}h since first fill · public REST reconstruction (approximate)`}
+      title={title}
     >
       Total funding fees since start: <span className={tone}>{fmtUSD(ourPnl, 2)}</span>
       <span className="text-dim ml-1">({label})</span>

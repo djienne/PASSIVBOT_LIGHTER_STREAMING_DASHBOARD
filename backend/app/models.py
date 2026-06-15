@@ -98,6 +98,7 @@ class MetricsSnapshot(BaseModel):
     days_since_first_trade: float
     days_since_last_trade: float
     total_volume_usd: float = 0.0
+    total_trading_fees_usd: float = 0.0
     opens_count: int = 0
     dca_count: int = 0
     closed_trades_count: int = 0
@@ -152,7 +153,7 @@ class FundingTotal(BaseModel):
     total_paid_usd: float
     samples_count: int
     hours_covered: int
-    method: Literal["rest_hourly"] = "rest_hourly"
+    method: Literal["rest_hourly", "user_funding"] = "rest_hourly"
 
 
 class TimelineEvent(BaseModel):

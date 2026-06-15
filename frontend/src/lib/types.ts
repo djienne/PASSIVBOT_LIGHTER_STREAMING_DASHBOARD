@@ -100,6 +100,7 @@ export interface MetricsSnapshot {
   days_since_first_trade: number;
   days_since_last_trade: number;
   total_volume_usd: number;
+  total_trading_fees_usd: number;
   opens_count: number;
   dca_count: number;
   closed_trades_count: number;
@@ -160,7 +161,7 @@ export interface FundingTotal {
   total_paid_usd: number;  // positive = we paid, negative = we received
   samples_count: number;
   hours_covered: number;
-  method: "rest_hourly";
+  method: "rest_hourly" | "user_funding";
 }
 
 export interface VpsLatencySnapshot {

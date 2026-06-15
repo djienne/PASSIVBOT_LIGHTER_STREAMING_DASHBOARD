@@ -200,6 +200,14 @@ async def compute_snapshot() -> MetricsSnapshot:
 
     # Total notional traded across all fills (buys + sells). Sum of |qty| * price.
     total_volume_usd = sum(abs(f.qty) * f.price for f in fills)
+    # Estimated cumulative trading fees. Hyperliquid commissions aren't in the
+    # bot's pnls cache; estimate them as a flat rate * notional (all-maker).
+    # Zero on Lighter, which charges no trading fees.
+    total_trading_fees_usd = (
+        total_volume_usd * settings.trading_fee_rate
+        if settings.market_exchange == "hyperliquid"
+        else 0.0
+    )
     snap = MetricsSnapshot(
         ts=ts_now,
         symbol=settings.ccxt_symbol,
@@ -221,6 +229,7 @@ async def compute_snapshot() -> MetricsSnapshot:
         days_since_first_trade=period_days,
         days_since_last_trade=last_trade_days,
         total_volume_usd=total_volume_usd,
+        total_trading_fees_usd=total_trading_fees_usd,
         opens_count=trade_stats.opens_count,
         dca_count=trade_stats.dca_count,
         closed_trades_count=trade_stats.closed_trades_count,
