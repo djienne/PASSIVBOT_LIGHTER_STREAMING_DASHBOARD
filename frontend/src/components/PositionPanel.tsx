@@ -8,10 +8,17 @@ export default function PositionPanel() {
   const symbol = useDash(s => s.symbol);
 
   const hasPos = pos.size > 0;
-  const unrealized = hasPos ? (pos.mark - pos.avg_entry) * pos.size : 0;
-  const unrealizedPct = hasPos && pos.avg_entry > 0
-    ? ((pos.mark - pos.avg_entry) / pos.avg_entry) * 100
+  // No mark yet (market WS down, nothing in bootstrap): fall back to the
+  // server-side metrics figure rather than pricing the position at zero.
+  const hasMark = pos.mark > 0;
+  const unrealized = hasPos
+    ? hasMark
+      ? (pos.mark - pos.avg_entry) * pos.size
+      : metrics?.unrealized_pnl ?? null
     : 0;
+  const unrealizedPct = hasPos && pos.avg_entry > 0 && unrealized != null
+    ? (unrealized / (pos.avg_entry * pos.size)) * 100
+    : null;
   const tone = polarity(unrealized);
 
   return (
@@ -33,7 +40,7 @@ export default function PositionPanel() {
           transition={{ duration: 0.2 }}
         >
           <Row label="size"        value={`${fmtNumber(pos.size, 4)} ${symbol}`} />
-          <Row label="notional"    value={fmtUSD(pos.size * pos.mark, 2)} />
+          <Row label="notional"    value={hasMark ? fmtUSD(pos.size * pos.mark, 2) : "—"} />
           <Row label="avg entry"   value={`$${pos.avg_entry.toFixed(4)}`} />
           <Row label="mark"        value={pos.mark > 0 ? `$${pos.mark.toFixed(4)}` : "—"} />
           <div className="mt-auto pt-3 border-t border-border">

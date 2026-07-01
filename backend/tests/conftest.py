@@ -43,3 +43,8 @@ def _use_fixtures(monkeypatch, fixtures_dir):
     monkeypatch.setattr(settings, "fixtures_dir", fixtures_dir)
     monkeypatch.setattr(settings, "use_fake_ssh", True)
     monkeypatch.setattr(settings, "filter_fills_to_symbol", False)
+    # The real .env sets live-trading cutoffs (LIVE_START_TS_MS et al.) that
+    # would silently filter out test fixture fills; tests that exercise the
+    # cutoffs set them explicitly.
+    monkeypatch.setattr(settings, "live_start_ts_ms", None)
+    monkeypatch.setattr(settings, "win_rate_start_ts_ms", None)

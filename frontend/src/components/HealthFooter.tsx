@@ -11,6 +11,7 @@ export default function HealthFooter() {
   const exchangeName = useDash(s => s.exchangeName);
   const accountLabel = useDash(s => s.accountLabel);
   const accountValue = useDash(s => s.accountValue);
+  const serverTimeOffsetMs = useDash(s => s.serverTimeOffsetMs);
 
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -18,8 +19,11 @@ export default function HealthFooter() {
     return () => clearInterval(id);
   }, []);
 
-  const vpsAge = health?.ts != null ? (now - health.ts) / 1000 : null;
-  const pollAge = health?.last_poll_ok != null ? (now - health.last_poll_ok) / 1000 : null;
+  // Ages compare server-issued timestamps against the viewer's clock; apply
+  // the measured offset so local clock skew can't fake a "stale" banner.
+  const serverNow = now + serverTimeOffsetMs;
+  const vpsAge = health?.ts != null ? (serverNow - health.ts) / 1000 : null;
+  const pollAge = health?.last_poll_ok != null ? (serverNow - health.last_poll_ok) / 1000 : null;
 
   // last_poll_ok is refreshed by the health-log tail every
   // health_log_poll_interval_seconds (300s). Threshold must stay well above

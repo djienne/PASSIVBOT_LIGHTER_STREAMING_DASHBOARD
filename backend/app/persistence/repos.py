@@ -12,7 +12,7 @@ import json
 import math
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..config import settings
 from ..envelope import now_ms
@@ -127,6 +127,19 @@ async def latest_candle_ts() -> int | None:
     return int(row[0]) if row and row[0] is not None else None
 
 
+async def latest_candle() -> Candle | None:
+    """Newest stored candle, or None when the table is empty. Fetched fresh per
+    equity-curve request so the curve tip tracks the in-progress minute even
+    when the cached prefix hasn't advanced."""
+    async with db.conn.execute(
+        "SELECT t, o, h, l, c, v FROM candles ORDER BY t DESC LIMIT 1"
+    ) as cur:
+        row = await cur.fetchone()
+    if not row:
+        return None
+    return Candle(t=row[0], o=row[1], h=row[2], l=row[3], c=row[4], v=row[5])
+
+
 async def insert_fill(f: FillEvent, raw: dict[str, Any]) -> bool:
     """Returns True if inserted (new), False if already present."""
     async with db.conn.execute(
@@ -237,10 +250,13 @@ async def recent_timeline(limit: int = 200) -> list[TimelineEvent]:
     if settings.live_start_ts_ms is not None:
         sql += " WHERE ts >= ?"
         params += (settings.live_start_ts_ms,)
-    sql += " ORDER BY ts DESC"
-    if not settings.filter_fills_to_symbol:
-        sql += " LIMIT ?"
-        params += (limit,)
+    sql += " ORDER BY ts DESC LIMIT ?"
+    # With the market filter on, over-fetch so Python-side filtering can't
+    # starve the result — wrong-market rows are older than the retarget and
+    # sort last under ts DESC, so they only appear once real rows run out.
+    # Without a LIMIT this was a full-table fetch on every bootstrap.
+    fetch_limit = max(limit * 5, 1000) if settings.filter_fills_to_symbol else limit
+    params += (fetch_limit,)
     async with db.conn.execute(
         sql,
         params,
@@ -434,11 +450,68 @@ async def latest_order_aggregate() -> OrderAggregate | None:
     )
 
 
+# In-memory mirror of metrics_snapshots for historical_equity_curve. The table
+# grows forever (~288 rows/day) and used to be re-read + pydantic-parsed on
+# every metrics recompute (every candle tick / fill / bootstrap). Only
+# save_metrics() writes the table in this process, so a load-once + append
+# cache stays coherent. Plain tuples keep it a few MB/year instead of ~100 MB
+# of pydantic objects. Keyed by connection identity: tests swap db._conn to a
+# fresh tmp DB, which must invalidate the cache.
+class _EquitySample(NamedTuple):
+    ts: int
+    realized_pnl: float
+    unrealized_pnl: float
+    exposure_pct: float
+    total_pnl: float
+    market_exchange: str | None
+    symbol: str | None
+
+
+_equity_cache_conn: object | None = None
+_equity_cache_rows: list[_EquitySample] | None = None
+
+
+def _equity_sample(ts: int, m: MetricsSnapshot) -> _EquitySample:
+    return _EquitySample(
+        ts=ts,
+        realized_pnl=m.realized_pnl,
+        unrealized_pnl=m.unrealized_pnl,
+        exposure_pct=m.exposure_pct,
+        total_pnl=m.total_pnl,
+        market_exchange=m.market_exchange,
+        symbol=m.symbol,
+    )
+
+
+async def _load_equity_samples() -> list[_EquitySample]:
+    global _equity_cache_conn, _equity_cache_rows
+    if _equity_cache_rows is None or _equity_cache_conn is not db.conn:
+        async with db.conn.execute(
+            "SELECT ts, json FROM metrics_snapshots ORDER BY ts ASC"
+        ) as cur:
+            rows = await cur.fetchall()
+        _equity_cache_rows = [
+            _equity_sample(int(r[0]), MetricsSnapshot.model_validate_json(r[1])) for r in rows
+        ]
+        _equity_cache_conn = db.conn
+    return _equity_cache_rows
+
+
 async def save_metrics(m: MetricsSnapshot) -> None:
+    global _equity_cache_rows
     await db.conn.execute(
         "INSERT OR REPLACE INTO metrics_snapshots (ts, json) VALUES (?, ?)",
         (m.ts, m.model_dump_json()),
     )
+    if _equity_cache_rows is None or _equity_cache_conn is not db.conn:
+        return
+    sample = _equity_sample(m.ts, m)
+    if _equity_cache_rows and _equity_cache_rows[-1].ts == m.ts:
+        _equity_cache_rows[-1] = sample  # mirror INSERT OR REPLACE
+    elif _equity_cache_rows and m.ts < _equity_cache_rows[-1].ts:
+        _equity_cache_rows = None  # out-of-order write: rebuild on next read
+    else:
+        _equity_cache_rows.append(sample)
 
 
 async def latest_metrics() -> MetricsSnapshot | None:
@@ -450,32 +523,29 @@ async def latest_metrics() -> MetricsSnapshot | None:
 
 
 async def historical_equity_curve(baseline: float | None = None) -> list[tuple[int, float]]:
-    """Sampled equity history from previously saved metrics snapshots.
+    """Sampled equity history from previously saved metrics snapshots, served
+    from the in-memory sample cache (loaded once, appended on save_metrics).
 
     Drops cold-start phantoms: samples where `realized_pnl == 0` while a
     later sample in the same session has non-zero realized. That pattern
     only happens if metrics ran before the collector finished ingesting
     fills, so the sample doesn't reflect true equity at that moment.
     """
-    async with db.conn.execute(
-        "SELECT ts, json FROM metrics_snapshots ORDER BY ts ASC"
-    ) as cur:
-        rows = await cur.fetchall()
+    samples = await _load_equity_samples()
 
-    snaps: list[tuple[int, MetricsSnapshot]] = []
-    for row in rows:
-        snap = MetricsSnapshot.model_validate_json(row[1])
+    snaps: list[_EquitySample] = []
+    for s in samples:
         if settings.filter_fills_to_symbol:
-            if snap.market_exchange != settings.market_exchange or snap.symbol not in settings.fill_symbols:
+            if s.market_exchange != settings.market_exchange or s.symbol not in settings.fill_symbols:
                 continue
-        snaps.append((int(row[0]), snap))
+        snaps.append(s)
 
     if not snaps:
         return []
 
-    max_realized = max(s.realized_pnl for _, s in snaps)
-    filtered: list[tuple[int, MetricsSnapshot]] = []
-    for ts, s in snaps:
+    max_realized = max(s.realized_pnl for s in snaps)
+    filtered: list[_EquitySample] = []
+    for s in snaps:
         # Drop samples that look like cold-start phantoms: no realized PnL
         # even though some later sample in this session recorded positive
         # realized PnL (i.e. fills existed but the snapshot captured state
@@ -488,11 +558,11 @@ async def historical_equity_curve(baseline: float | None = None) -> list[tuple[i
         # the equity point is mispriced.
         if s.unrealized_pnl == 0 and s.exposure_pct > 0:
             continue
-        filtered.append((ts, s))
+        filtered.append(s)
 
     if baseline is None:
         baseline = (await resolve_starting_capital()).value
-    return [(ts, baseline + s.total_pnl) for ts, s in filtered]
+    return [(s.ts, baseline + s.total_pnl) for s in filtered]
 
 
 async def save_health(h: HealthSnapshot) -> None:

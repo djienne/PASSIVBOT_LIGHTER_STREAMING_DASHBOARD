@@ -14,7 +14,7 @@ services:
       REQUIRE_SSH_ON_START: ${REQUIRE_SSH_ON_START:-false}
       ENABLE_DEV_ROUTES: ${ENABLE_DEV_ROUTES:-false}
     ports:
-      - "8787:8787"
+      - "8788:8787"
     network_mode: bridge
     volumes:
       - dashboard-data:/data
@@ -30,6 +30,11 @@ services:
     restart: unless-stopped
     mem_limit: 3g
     memswap_limit: 3g
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 volumes:
   dashboard-data:

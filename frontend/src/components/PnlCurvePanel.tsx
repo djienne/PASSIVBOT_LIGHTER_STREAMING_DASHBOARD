@@ -34,6 +34,10 @@ const MTM_LINE = "#a78bfa";
 // time grid (one tick per minute) so scalp bursts don't stretch out and
 // market-closed gaps don't collapse to a sliver.
 const GRID_INTERVAL_SECONDS = 60;
+// The grid grows one point per interval for the whole live span; cap the point
+// count by widening the stride as history accumulates (60s up to ~2 weeks,
+// coarser beyond) so an always-on page doesn't accrete unbounded chart data.
+const MAX_GRID_POINTS = 20_000;
 const MIN_FOCUS_WINDOW_SECONDS = 2 * 60 * 60;
 const RIGHT_PAD_SECONDS = 5 * 60;
 
@@ -331,8 +335,13 @@ export default function PnlCurvePanel() {
       }
     };
     load();
+    // Refresh periodically: the live timeline store caps at 200 events, so on
+    // a long-open page trades rotate out of it — without refetching, the
+    // cumulative curve would silently lose those trades.
+    const id = setInterval(load, 60_000);
     return () => {
       cancelled = true;
+      clearInterval(id);
     };
   }, []);
 
@@ -371,23 +380,40 @@ export default function PnlCurvePanel() {
   }, [history, symbol, timeline]);
 
   const curves = useMemo(() => buildCurves(tradeEvents, symbol), [tradeEvents, symbol]);
+  // Widen the grid stride as the live span grows so the chart's point count
+  // stays bounded; exact trade-second points still win on collision, so
+  // markers stay aligned regardless of stride.
+  const gridIntervalSec = useMemo(() => {
+    const tradeFirst = curves.dollar.length ? timeToNumber(curves.dollar[0].time) : Infinity;
+    const tradeLast = curves.dollar.length
+      ? timeToNumber(curves.dollar[curves.dollar.length - 1].time)
+      : 0;
+    const mtmFirst = equityHistory.length ? Math.floor(equityHistory[0].ts / 1000) : Infinity;
+    const mtmLast = equityHistory.length
+      ? Math.floor(equityHistory[equityHistory.length - 1].ts / 1000)
+      : 0;
+    const span = Math.max(tradeLast, mtmLast) - Math.min(tradeFirst, mtmFirst);
+    if (!Number.isFinite(span) || span <= 0) return GRID_INTERVAL_SECONDS;
+    const stride = Math.ceil(span / MAX_GRID_POINTS / 60) * 60;
+    return Math.max(GRID_INTERVAL_SECONDS, stride);
+  }, [curves.dollar, equityHistory]);
   const mtmCurve = useMemo(
-    () => buildMtmCurve(equityHistory, metrics, GRID_INTERVAL_SECONDS),
-    [equityHistory, metrics],
+    () => buildMtmCurve(equityHistory, metrics, gridIntervalSec),
+    [equityHistory, metrics, gridIntervalSec],
   );
   // Shared right edge across both series, quantized to the grid so the heavy
-  // realized-grid memo rebuilds at most once per minute (not on every metrics
+  // realized-grid memo rebuilds at most once per stride (not on every metrics
   // tick) while still tracking the live mark-to-market tail.
   const latestSec = useMemo(() => {
     const lastTrade = curves.dollar.length
       ? timeToNumber(curves.dollar[curves.dollar.length - 1].time)
       : 0;
     const lastMtm = mtmCurve.length ? timeToNumber(mtmCurve[mtmCurve.length - 1].time) : 0;
-    return Math.floor(Math.max(lastTrade, lastMtm) / GRID_INTERVAL_SECONDS) * GRID_INTERVAL_SECONDS;
-  }, [curves.dollar, mtmCurve]);
+    return Math.floor(Math.max(lastTrade, lastMtm) / gridIntervalSec) * gridIntervalSec;
+  }, [curves.dollar, mtmCurve, gridIntervalSec]);
   const realizedGrid = useMemo(
-    () => buildRealizedGrid(curves.dollar, latestSec, GRID_INTERVAL_SECONDS),
-    [curves.dollar, latestSec],
+    () => buildRealizedGrid(curves.dollar, latestSec, gridIntervalSec),
+    [curves.dollar, latestSec, gridIntervalSec],
   );
   const visibleRange = useMemo(
     () => focusedVisibleRange(realizedGrid, mtmCurve),

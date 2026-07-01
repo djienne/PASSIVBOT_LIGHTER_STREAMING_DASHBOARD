@@ -77,6 +77,87 @@ def current_position_from_fills(fills: list[FillEvent]) -> PositionState:
     return PositionState(size=round(pos, 8), avg_entry=avg_entry)
 
 
+@dataclass
+class MtmState:
+    """Resumable walker state for the mark-to-market reconstruction.
+
+    ``fi`` indexes into the caller's sorted fill list; fills newer than the
+    last processed candle stay unconsumed, so a cached state is only valid
+    while the fill list itself is unchanged.
+    """
+
+    first_fill_ts: int
+    fi: int = 0
+    size: float = 0.0
+    avg_entry: float = 0.0
+    realized: float = 0.0
+    last_emit: int | None = None
+    last_candle_t: int | None = None
+
+
+def walk_mtm_points(
+    sorted_fills: list[FillEvent],
+    candles: list[Candle],
+    state: MtmState,
+    *,
+    sample_seconds: int = 300,
+) -> list[tuple[int, float]]:
+    """Advance the mark-to-market walk over ``candles``, mutating ``state`` and
+    returning the newly emitted stride-aligned (ts_ms, total_pnl) points.
+
+    Emits no tail point — callers append one via ``mtm_tail_point`` so a
+    non-stride-aligned tip never pollutes a cached prefix.
+    ``sorted_fills`` must be sorted by (ts, event_id).
+    """
+    n = len(sorted_fills)
+    stride_ms = sample_seconds * 1000
+    out: list[tuple[int, float]] = []
+
+    for candle in sorted(candles, key=lambda c: c.t):
+        state.last_candle_t = candle.t
+        if candle.t < state.first_fill_ts:
+            continue
+        # Consume every fill up to and including this candle's close time.
+        while state.fi < n and sorted_fills[state.fi].ts <= candle.t:
+            f = sorted_fills[state.fi]
+            state.realized += f.pnl
+            if f.side == "buy":
+                new_size = state.size + f.qty
+                if new_size > 0:
+                    state.avg_entry = (state.size * state.avg_entry + f.qty * f.price) / new_size
+                state.size = new_size
+            else:
+                state.size -= min(f.qty, state.size)
+                if state.size <= 1e-9:
+                    state.size = 0.0
+                    state.avg_entry = 0.0
+            state.fi += 1
+        # Skip legacy wrong-instrument candles while a position is open — they
+        # would mint nonsense unrealized PnL. The line then resumes at the first
+        # plausible candle (any earlier span with no valid mark is unplottable).
+        if state.size > 0 and not _plausible_mark(candle.c, state.avg_entry):
+            continue
+        unrealized = state.size * (candle.c - state.avg_entry) if state.size > 0 else 0.0
+        if state.last_emit is None or candle.t - state.last_emit >= stride_ms:
+            out.append((candle.t, state.realized + unrealized))
+            state.last_emit = candle.t
+
+    return out
+
+
+def mtm_tail_point(state: MtmState, last_candle: Candle) -> tuple[int, float] | None:
+    """Tip of the curve at ``last_candle`` from the current walker state, so the
+    line reaches the right edge between strides. Computed fresh per request —
+    never cached (it isn't stride-aligned, and the in-progress candle's close
+    keeps moving)."""
+    if last_candle.t < state.first_fill_ts:
+        return None
+    if state.size > 0 and not _plausible_mark(last_candle.c, state.avg_entry):
+        return None
+    unrealized = state.size * (last_candle.c - state.avg_entry) if state.size > 0 else 0.0
+    return (last_candle.t, state.realized + unrealized)
+
+
 def reconstruct_mtm_curve(
     fills: list[FillEvent],
     candles: list[Candle],
@@ -101,51 +182,11 @@ def reconstruct_mtm_curve(
         return []
 
     sorted_fills = sorted(fills, key=lambda f: (f.ts, f.event_id))
-    first_fill_ts = sorted_fills[0].ts
-    n = len(sorted_fills)
-    fi = 0
-    size = 0.0
-    avg_entry = 0.0
-    realized = 0.0
-    stride_ms = sample_seconds * 1000
-    out: list[tuple[int, float]] = []
-    last_emit: int | None = None
+    state = MtmState(first_fill_ts=sorted_fills[0].ts)
+    out = walk_mtm_points(sorted_fills, candles, state, sample_seconds=sample_seconds)
 
-    for candle in sorted(candles, key=lambda c: c.t):
-        if candle.t < first_fill_ts:
-            continue
-        # Consume every fill up to and including this candle's close time.
-        while fi < n and sorted_fills[fi].ts <= candle.t:
-            f = sorted_fills[fi]
-            realized += f.pnl
-            if f.side == "buy":
-                new_size = size + f.qty
-                if new_size > 0:
-                    avg_entry = (size * avg_entry + f.qty * f.price) / new_size
-                size = new_size
-            else:
-                size -= min(f.qty, size)
-                if size <= 1e-9:
-                    size = 0.0
-                    avg_entry = 0.0
-            fi += 1
-        # Skip legacy wrong-instrument candles while a position is open — they
-        # would mint nonsense unrealized PnL. The line then resumes at the first
-        # plausible candle (any earlier span with no valid mark is unplottable).
-        if size > 0 and not _plausible_mark(candle.c, avg_entry):
-            continue
-        unrealized = size * (candle.c - avg_entry) if size > 0 else 0.0
-        if last_emit is None or candle.t - last_emit >= stride_ms:
-            out.append((candle.t, realized + unrealized))
-            last_emit = candle.t
-
-    # Always include a point at the final candle so the line reaches the edge.
-    last_candle = max(candles, key=lambda c: c.t)
-    if (
-        last_candle.t >= first_fill_ts
-        and (size <= 0 or _plausible_mark(last_candle.c, avg_entry))
-        and (not out or out[-1][0] != last_candle.t)
-    ):
-        out.append((last_candle.t, realized + (size * (last_candle.c - avg_entry) if size > 0 else 0.0)))
+    tail = mtm_tail_point(state, max(candles, key=lambda c: c.t))
+    if tail is not None and (not out or out[-1][0] != tail[0]):
+        out.append(tail)
 
     return out

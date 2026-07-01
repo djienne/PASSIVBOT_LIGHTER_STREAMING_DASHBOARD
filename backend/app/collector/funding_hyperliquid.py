@@ -98,8 +98,20 @@ class HyperliquidFundingCollector:
         # Respect the live-trading cutoff for the displayed total (consistent
         # with realized PnL / volume). Hyperliquid `usdc` is NEGATIVE when we
         # paid; our convention is positive = we paid, so negate the sum.
+        # Only count the configured market's coin — userFunding returns every
+        # coin the account ever held; the archive keeps them all, the displayed
+        # total must not. (Live archive events use the namespaced "xyz:SP500".)
         cutoff = settings.live_start_ts_ms or 0
-        counted = [e for e in merged if int(e["time"]) >= cutoff]
+        counted_coins = {
+            settings.market_coin.lower(),
+            settings.market_coin.split(":")[-1].lower(),
+            settings.symbol.lower(),
+        }
+        counted = [
+            e
+            for e in merged
+            if int(e["time"]) >= cutoff and str(e.get("coin", "")).lower() in counted_coins
+        ]
         total_paid = -sum(float(e["usdc"]) for e in counted)
         start_ts = int(counted[0]["time"]) if counted else int(earliest_fill_ms or now_ms())
         hours_covered = (now_ms() - start_ts) // 3_600_000 if counted else 0

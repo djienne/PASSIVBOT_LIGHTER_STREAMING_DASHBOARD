@@ -55,6 +55,12 @@ class AsyncSSHClient:
                 if settings.ssh_known_hosts_path is not None
                 else None
             )
+            if known_hosts is None:
+                log.warning(
+                    "ssh: host key verification is DISABLED (MITM-able); "
+                    "set SSH_KNOWN_HOSTS_PATH to a known_hosts file to enable strict checking",
+                    host=settings.vps_host,
+                )
             while True:
                 try:
                     self._conn = await asyncssh.connect(

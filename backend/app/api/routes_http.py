@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
+
 from fastapi import APIRouter, Query
 
 from ..config import settings
@@ -9,11 +12,15 @@ from ..envelope import SCHEMA_VERSION, now_ms
 from ..market.runtime import ws_client
 from ..metrics.engine import compute_snapshot
 from ..metrics.pnl import (
+    MtmState,
     current_position_from_fills,
-    reconstruct_mtm_curve,
+    mtm_tail_point,
     reconstruct_pnl_from_fills,
+    walk_mtm_points,
 )
+from ..models import FillEvent
 from ..persistence import repos
+from ..persistence.db import db
 
 router = APIRouter()
 DELTA_LIMIT = 500
@@ -45,6 +52,15 @@ async def bootstrap(since: int | None = Query(default=None)) -> dict:
         candles = [c.model_dump() for c in await repos.recent_candles(2880)]
         fills = await repos.all_fills(settings.live_start_ts_ms)
         pos_state = current_position_from_fills(fills)
+        # Same mark fallback chain as the metrics engine: live WS ticker →
+        # latest persisted candle close → last fill price. A bare
+        # ws_client.last_price is 0.0 until the WS delivers, which would make
+        # the frontend mint a huge phantom unrealized loss.
+        mark = (
+            ws_client.last_price
+            or (await repos.latest_candle_close())
+            or (fills[-1].price if fills else 0.0)
+        )
         # Always recompute metrics on bootstrap so the UI sees a fresh value.
         metrics = await compute_snapshot()
         starting_capital = await repos.resolve_starting_capital()
@@ -62,7 +78,7 @@ async def bootstrap(since: int | None = Query(default=None)) -> dict:
         "side": "long" if pos_state.size > 0 else "flat",
         "size": pos_state.size,
         "avg_entry": pos_state.avg_entry,
-        "mark": ws_client.last_price,
+        "mark": mark,
     }
     return {
         "schema_version": SCHEMA_VERSION,
@@ -141,6 +157,72 @@ async def pnl_curve() -> dict:
     }
 
 
+# Incremental cache for /api/equity-curve. The full reconstruction scans every
+# 1m candle since the first fill (unbounded growth, hit every 60s per open
+# page); with the cache, steady-state requests only walk candles newer than the
+# cached prefix. Full recompute on: fill set change (fills consumed mid-walk
+# make the state fill-dependent), connection swap (tests), or TTL expiry (the
+# candle backfill can rewrite recent closes the cached prefix already consumed).
+# The non-stride-aligned tail point is computed fresh per request and NEVER
+# cached — it would otherwise become a stale mid-curve point.
+@dataclass
+class _MtmCurveCache:
+    fills_key: tuple
+    sorted_fills: list[FillEvent]
+    state: MtmState
+    points: list[tuple[int, float]]
+    computed_monotonic: float
+    conn_ref: object
+
+
+_mtm_curve_cache: _MtmCurveCache | None = None
+_MTM_CURVE_TTL_SECONDS = 15 * 60
+
+
+async def _mtm_curve_points(fills: list[FillEvent]) -> list[tuple[int, float]]:
+    global _mtm_curve_cache
+    cache = _mtm_curve_cache
+    fills_key = (len(fills), fills[-1].event_id, settings.live_start_ts_ms)
+    now = time.monotonic()
+
+    if (
+        cache is None
+        or cache.fills_key != fills_key
+        or cache.conn_ref is not db.conn
+        or now - cache.computed_monotonic >= _MTM_CURVE_TTL_SECONDS
+    ):
+        sorted_fills = sorted(fills, key=lambda f: (f.ts, f.event_id))
+        state = MtmState(first_fill_ts=sorted_fills[0].ts)
+        candles = await repos.candles_since(sorted_fills[0].ts)
+        points = walk_mtm_points(sorted_fills, candles, state)
+        cache = _MtmCurveCache(
+            fills_key=fills_key,
+            sorted_fills=sorted_fills,
+            state=state,
+            points=points,
+            computed_monotonic=now,
+            conn_ref=db.conn,
+        )
+        _mtm_curve_cache = cache
+    else:
+        new_candles = await repos.candles_since((cache.state.last_candle_t or 0) + 1)
+        if new_candles:
+            cache.points.extend(walk_mtm_points(cache.sorted_fills, new_candles, cache.state))
+
+    curve = cache.points
+    last_candle = await repos.latest_candle()
+    if last_candle is not None:
+        tail = mtm_tail_point(cache.state, last_candle)
+        if tail is not None:
+            if curve and curve[-1][0] == tail[0]:
+                # Replace, don't drop: the in-progress minute's close moves, so
+                # the fresh tail keeps the curve tip current between strides.
+                curve = [*curve[:-1], tail]
+            else:
+                curve = [*curve, tail]
+    return curve
+
+
 @router.get("/api/equity-curve")
 async def equity_curve() -> dict:
     """Mark-to-market total PnL curve (realized + unrealized) reconstructed from
@@ -152,8 +234,7 @@ async def equity_curve() -> dict:
     fills = await repos.all_fills(settings.live_start_ts_ms)
     if fills and all(f.pnl == 0 for f in fills):
         fills = reconstruct_pnl_from_fills(fills)
-    candles = await repos.candles_since(fills[0].ts) if fills else []
-    curve = reconstruct_mtm_curve(fills, candles)
+    curve = await _mtm_curve_points(fills) if fills else []
     points = [
         {"ts": ts, "equity": baseline + total_pnl, "total_pnl": total_pnl}
         for ts, total_pnl in curve

@@ -74,8 +74,12 @@ export default function TopStrip() {
 
   // Use the live mark for the headline PnL cards so they stay in sync with
   // PositionPanel and the chart even between server-side metrics samples.
+  // A missing mark (0 while the market WS is down) must fall back to the
+  // server-side figure, not price the whole position at zero.
   const unrealizedLive = position.size > 0
-    ? (position.mark - position.avg_entry) * position.size
+    ? position.mark > 0
+      ? (position.mark - position.avg_entry) * position.size
+      : metrics.unrealized_pnl
     : 0;
   const totalPnlLive = metrics.realized_pnl + unrealizedLive;
   const realizedReturnPct = metrics.baseline > 0 ? (metrics.realized_pnl / metrics.baseline) * 100 : 0;

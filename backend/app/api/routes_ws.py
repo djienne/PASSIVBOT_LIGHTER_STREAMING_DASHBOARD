@@ -153,7 +153,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
                 # Coalesce ticker-like burst topics by id.
                 env_type = item["type"]
                 if env_type == "candle.update":
-                    pending_coalesce[f"candle:{item['id']}"] = item
+                    pending_coalesce[item["id"]] = item
                 else:
                     await _send(ws, item)
 
