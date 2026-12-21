@@ -1,0 +1,31 @@
+Day 009 - Passivbot on Hyperliquid and SP500-USDC Live Stream Until I Make $1000 | ARR: $30.78
+
+
+Live streaming Passivbot trading on Hyperliquid and SP500-USDC with real money.
+Until we Make $1000.
+
+After a first round with Hype on Lighter, we move to trading the SP500-USDC on Hyperliquid.
+Previous run with Lighter and Hype was closed at ~break even (small profit).
+We added also starting capital, from 1000 USDC to 1328 USDC now 
+
+Start 23/05/2026
+23/05/2026 (end): APR $10.48
+24/05/2026: APR $12.65
+25/05/2026: APR $17.57
+26/05/2026: APR $19.85
+27/05/2026: APR $24.63
+29/05/2026: APR $28.65
+01/06/2026: APR $35.81
+04/06/2026: APR $44.46
+14/06/2026: APR $30.78
+
+See video for more info about the bot.
+https://youtu.be/E87Pbgfosoo
+https://youtu.be/91MCT9vUpvI
+
+Use my Lighter referral link to support this work: https://app.lighter.xyz/?referral=FREQTRADE - decentralized, no-KYC, and ZERO fees
+
+Passivbot: https://github.com/enarjord/passivbot
+Fork of Passivbot for Lighter: https://github.com/djienne/passivbot_lighter
+
+This is for educational purpose only. No financial advice. This is a Martingale-type bot, it is dangerous, it could go to 0.
